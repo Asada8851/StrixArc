@@ -59,7 +59,7 @@ PL=$B/nvmtl.log; mkdir -p "$B/mesacache/mesa_shader_cache/ab"; echo x > "$B/mesa
 echo "pid $WSPID NVMTL: vk: WindowServer has no writable HOME (unset) - Mesa shader disk cache at $B/mesacache (uid 88 euid 88 gid 88 egid 88)" > "$PL"
 echo "pid $WSPID NVMTL: pcache: ON - $B/mesacache/nvmtl-pcache-WindowServer.bin, 812 KB loaded" >> "$PL"
 echo "pid $WSPID NVMTL: lowering cache: on disk (plugin 1662808.1793000000)" >> "$PL"
-( while sleep 2; do echo "pid 156 NVMTL: stats10 $(date +%T) 10.0s | fc req 3 1ms: memo 3 disk 0 0ms miss 0 0ms bypass 0 | syncin 120 2400KB" >> "$PL"; done ) & STATSPID=$!
+( while sleep 2; do echo "pid 156 NVMTL: stats10 $(date +%T) 10.0s | fc req 3 1ms: memo 3 disk 0 0ms miss 0 0ms bypass 0 | syncin 120 2400KB | gpu 1200 busy 3100ms (31%) max 9.2ms over8ms 4 | queue avg 0.40ms max 6.1ms | seen after avg 0.20ms | fence waits main 3 5ms other 900 2400ms" >> "$PL"; done ) & STATSPID=$!
 printf '#!/bin/bash\necho "[fake nullarc_logs] tag=$1 files: $(shift; for f; do [ -f "$f" ] && echo -n "$(basename $f) "; done)"\n' > "$B/stick/nullarc/gpu/nullarc_logs.sh"
 cd "$R"
 : > "$B/actions.log"
@@ -73,6 +73,7 @@ check "no terminal: the manual part skipped with its message, summary written, l
 check "probe ran first: 10 cases taken, the unaligned one refused" "[ \$(grep -c -- '-> taken' $B/out.txt) = 10 ] && grep -q '1 case(s) refused' $B/out.txt"
 check "the plugin's stats10 lines collected from the run only" "grep -q '^== the plugin in WindowServer' $B/out.txt && [ \$(grep -c '   stats10' $B/out.txt) -ge 10 ]"
 check "WindowServer's Mesa cache: the plugin's line found, its files counted" "grep -q \"Mesa shader cache: $B/mesacache (uid 88 euid 88\" $B/out.txt && grep -qE '^   2 files, [0-9]+ KB, of them written since boot: 2; in it: mesa_shader_cache' $B/out.txt"
+check "the GPU view: one line per stats10, starting at the GPU fields" "grep -q '^== the GPU in WindowServer' $B/out.txt && grep -qE '^   [0-9:]{8} gpu 1200 busy 3100ms \(31%\) max 9.2ms over8ms 4 \| queue avg 0.40ms' $B/out.txt"
 check "the plugin's cache lines shown, the pipeline file looked at" "grep -q '   pcache: ON - .*812 KB loaded' $B/out.txt && grep -q '   lowering cache: on disk' $B/out.txt && grep -q '   the file now: ' $B/out.txt"
 check "the script did not hang on its keep-alive loop and cleaned up" "grep -q '== done' $B/out.txt && ! ls -d /tmp/wsperf.* >/dev/null 2>&1"
 echo "## booted 9 min 50 s ago: waits ~10 s for the 10 min, then measures (automatic part)"

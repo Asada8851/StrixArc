@@ -2,7 +2,7 @@
  * the plugin's log captured: no line before 10 s, one line per 10 s with the counts since the line before (not since
  * start), scopes counting once with their time, refusals counted always and described at most 32 times, nothing
  * written in a process that is neither WindowServer nor NVMTL_STATS=1; the surface-wrapper counters, the keep
- * table's entry count and the two caches' counters at the end of the line. */
+ * table's entry count, the two caches' counters and the GPU's at the end of the line. */
 #define _GNU_SOURCE
 #include <assert.h>
 #include <pthread.h>
@@ -31,7 +31,7 @@ kern_return_t mach_vm_region(mach_port_t t, mach_vm_address_t *a, mach_vm_size_t
     (void)a; return 0;
 }
 /* syslog is where nvs_emit's lines go first: capture them */
-#define syslog(p, ...) do { char x_[1400]; snprintf(x_, sizeof x_, __VA_ARGS__); strncat(g_log, x_, sizeof g_log - strlen(g_log) - 2); strcat(g_log, "\n"); } while (0)
+#define syslog(p, ...) do { char x_[1800]; snprintf(x_, sizeof x_, __VA_ARGS__); strncat(g_log, x_, sizeof g_log - strlen(g_log) - 2); strcat(g_log, "\n"); } while (0)
 #define NVMTL_RELEASE 0
 #include "../src/nmplugin/nvmtl_stats.h"
 static int count(const char *needle) { int n = 0; for (const char *p = g_log; (p = strstr(p, needle)); p++) n++; return n; }
@@ -55,10 +55,16 @@ int main(void) {
     scoped(NVS_STEX, 3000000); scoped(NVS_SKEEP, 1000000); atomic_store(&g_surface_keep_n, 412);
     nvs_add(NVS_LOW_MEMO, 5); nvs_add(NVS_LOW_DISK, 2); nvs_add(NVS_LOW_DISK_NS, 2000000); nvs_add(NVS_LOW_MISS, 1); nvs_add(NVS_LOW_MISS_NS, 90000000);
     nvs_add(NVS_PC_HIT, 7); nvs_add(NVS_PC_MISS, 1); nvs_add(NVS_PC_SAVE, 1); nvs_add(NVS_PC_SAVE_B, 3 << 20);
+    nvmtl_stats_gpu(2000000, 1, 300000, 100000); nvmtl_stats_gpu(9000000, 1, -5, 300000);   /* 2 ms and 9 ms on the GPU */
+    nvmtl_stats_gpu(1000000, 0, 0, 0);                                                     /* no clock: GPU time only */
+    nvs_add(NVS_FWM, 2); nvs_add(NVS_FWM_NS, 4000000); nvs_add(NVS_FWO, 3); nvs_add(NVS_FWO_NS, 30000000);
     g_clock += 10 * S; nvmtl_stats_tick();
     assert(count("stats10") == 3);
     assert(strstr(g_log, "surface textures 1 3ms (keep 1 1ms, 412 entries) | "
-                         "lowering memo 5 disk 2 2ms miss 1 90ms | pcache hit 7 miss 1 saved 1 3072KB\n"));   /* the whole line, not cut short */
+                         "lowering memo 5 disk 2 2ms miss 1 90ms | pcache hit 7 miss 1 saved 1 3072KB | "
+                         "gpu 3 busy 12ms (0%) max 9.0ms over8ms 1 | queue avg 0.15ms max 0.3ms | seen after avg 0.20ms | "
+                         "fence waits main 2 4ms other 3 30ms\n"));   /* the whole line, not cut short */
+    assert(atomic_load(&g_nvs_gpu_max) == 0);             /* the largest is reset for the next line */
     for (int i = 0; i < 40; i++) nvmtl_stats_refused((void *)0x10456a000, 20480, "vkAllocateMemory");
     assert(count("import refused (vkAllocateMemory)") == 32);
     assert(strstr(g_log, "prot r-- max r-- shared 1") && strstr(g_log, "tag 1 share_mode 2"));

@@ -5890,6 +5890,11 @@ int nvmtl_vk_submit_finish(nvmtl_inflight *f)
     pt[5] = nvmtl_perf_now();
     atomic_fetch_add(&g_submit_wait_ns, clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - w0);
     atomic_fetch_add(&g_submit_waits, 1);
+    { // W3: whose wait it was - WindowServer's main thread (the compositor) or another
+        static __thread int ws_main = -1;
+        if (ws_main < 0) { char tn[64] = ""; pthread_getname_np(pthread_self(), tn, sizeof tn); ws_main = !strcmp(tn, "ws_main_thread") || (pthread_main_np() && strcmp(getprogname(), "WindowServer")); }
+        nvs_add(ws_main ? NVS_FWM : NVS_FWO, 1); nvs_add(ws_main ? NVS_FWM_NS : NVS_FWO_NS, clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - w0);
+    }
     if (waited_ms > g_slow_submit_ms) {
         g_slow_submit_ms = waited_ms;
         if (waited_ms >= 1000)
@@ -5909,7 +5914,8 @@ int nvmtl_vk_submit_finish(nvmtl_inflight *f)
         c->wseq = 0;
     }
     c->timing.host_after_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-    if (c->timing_pool && c->timing.clock.valid) {
+    // read without a calibrated clock too where the counters are on: the GPU time needs only the two timestamps
+    if (c->timing_pool && (c->timing.clock.valid || nvmtl_stats_on())) {
         uint64_t pair[4] = {0};
         VkResult qr = pvkGetQueryPoolResults(g_dev, (VkQueryPool)c->timing_pool, 0, 2,
             sizeof pair, pair, 16, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
@@ -5917,6 +5923,12 @@ int nvmtl_vk_submit_finish(nvmtl_inflight *f)
             c->timing.start_tick = pair[0]; c->timing.end_tick = pair[2]; c->timing.valid = 1;
             double a, b;
             if (nvmtl_vk_interval_seconds(&c->timing, &a, &b)) c->timing.valid = 0;
+            // W3: the GPU's time on this submission; with the clocks mapped, its wait after the submit and the delay
+            // until this thread saw it done
+            const uint64_t mask = g_timestamp_bits >= 64 ? ~0ull : ((1ull << g_timestamp_bits) - 1);
+            const uint64_t gpu_ns = (uint64_t)((double)((pair[2] - pair[0]) & mask) * g_lim.timestampPeriod);
+            nvmtl_stats_gpu(gpu_ns, c->timing.valid, (int64_t)(a * 1e9) - (int64_t)c->timing.host_before_ns,
+                            (int64_t)c->timing.host_after_ns - (int64_t)(b * 1e9));
         }
     }
     if (c->pt_pool && c->pt_n) {

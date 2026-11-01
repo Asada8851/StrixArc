@@ -135,9 +135,15 @@ fi
 say "== the plugin in WindowServer, every 10 s (instrumented NVMTLDriver; none: an earlier plugin)"
 if [ -f "$PLOG" ]; then
     tail -c +$(( PLOG0 + 1 )) "$PLOG" 2>/dev/null | grep -E 'stats10|import refused' > "$T/plugin-stats.log"
-    sed 's/^pid [0-9]* NVMTL: /   /' "$T/plugin-stats.log" | cut -c1-900 | tee -a "$LOG"
+    sed 's/^pid [0-9]* NVMTL: /   /' "$T/plugin-stats.log" | cut -c1-1300 | tee -a "$LOG"
     [ -s "$T/plugin-stats.log" ] || say "   (no stats10 lines in $PLOG)"
 else say "   (no $PLOG)"; fi
+# W3: the GPU's side alone, to set beside the scenarios' clock times above (busy share of the 10 s, the slowest
+# submission, those over a 120 Hz frame, the wait before the GPU started, the fence waits of the compositor thread)
+if [ -s "$T/plugin-stats.log" ] && grep -q '| gpu [0-9]' "$T/plugin-stats.log"; then
+    say "== the GPU in WindowServer, every 10 s (W3)"
+    sed -n 's/^pid [0-9]* NVMTL: stats10 \([0-9:]*\) .*| \(gpu [0-9]* busy.*\)$/   \1 \2/p' "$T/plugin-stats.log" | tee -a "$LOG"
+fi
 say "== read-only host imports so far (PhxBringup 45+): $(sysctl -n debug.phxhost_ro_imports 2>/dev/null || echo '?')"
 # W2b: does WindowServer's Mesa shader disk cache fill, and does it outlive a boot? The plugin's line at start names the
 # directory and the ids (Mesa leaves the cache off when the effective ids differ from the real ones)

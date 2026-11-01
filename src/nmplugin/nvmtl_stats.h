@@ -5,6 +5,9 @@
 // of buffers whose memory could not be imported (sync in/out, bytes), submissions, host-pointer imports taken / refused;
 // IOSurface wrappers (newTextureWithDescriptor:iosurface:plane:, of it the keep table's insert, and its entries);
 // the lowered-shader cache (in memory / from disk / lowered now) and the pipeline cache (hits, compiles, saves: nvmtl_pcache.h);
+// the GPU (W3): each submission's time on the GPU from its own timestamps (the busiest, those over a 120 Hz frame), how
+// long it waited after the submit before the GPU started it, how long after the GPU finished the CPU saw it, and the
+// fence waits of WindowServer's main thread and of the other threads;
 // each of the first refusals also on a line of its own, with what the VM system says about that memory (protection,
 // sharing, the allocator's tag). Written past nvlog's per-site limit, to the same places (syslog + the plugin's log file).
 // Part of the single translation unit NVMTLDevice.m builds (included after nvlog).
@@ -21,12 +24,29 @@ enum {
     NVS_STEX, NVS_STEX_NS, NVS_SKEEP, NVS_SKEEP_NS,
     NVS_LOW_MEMO, NVS_LOW_MEMO_X, NVS_LOW_DISK, NVS_LOW_DISK_NS, NVS_LOW_MISS, NVS_LOW_MISS_NS,
     NVS_PC_HIT, NVS_PC_HIT_X, NVS_PC_MISS, NVS_PC_MISS_X, NVS_PC_SAVE, NVS_PC_SAVE_B,
+    NVS_GPU, NVS_GPU_NS, NVS_GPU8, NVS_GPU8_X, NVS_GQ, NVS_GQ_NS, NVS_GSEEN, NVS_GSEEN_NS,
+    NVS_FWM, NVS_FWM_NS, NVS_FWO, NVS_FWO_NS,
     NVS_N
 };
 static _Atomic uint64_t g_nvs[NVS_N];
 static inline void nvs_add(int k, uint64_t v) { atomic_fetch_add_explicit(&g_nvs[k], v, memory_order_relaxed); }
 static inline uint64_t nvs_now(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
 static _Atomic unsigned long g_surface_keep_n;   // entries in the keep table (nvmtl_surface_keep.h)
+static _Atomic uint64_t g_nvs_gpu_max, g_nvs_gq_max;   // the largest since the last line (read and reset by the tick)
+static inline void nvs_max(_Atomic uint64_t *m, uint64_t v) {
+    uint64_t o = atomic_load_explicit(m, memory_order_relaxed);
+    while (v > o && !atomic_compare_exchange_weak_explicit(m, &o, v, memory_order_relaxed, memory_order_relaxed)) {}
+}
+// one submission done: its GPU time, and (when the GPU clock maps onto the host's) its wait before the GPU and the
+// delay until the CPU saw it finished
+static void nvmtl_stats_gpu(uint64_t gpu_ns, int timed, int64_t queue_ns, int64_t seen_ns) {
+    nvs_add(NVS_GPU, 1); nvs_add(NVS_GPU_NS, gpu_ns); nvs_max(&g_nvs_gpu_max, gpu_ns);
+    if (gpu_ns > 8333333) nvs_add(NVS_GPU8, 1);
+    if (!timed) return;
+    const uint64_t q = queue_ns > 0 ? (uint64_t)queue_ns : 0, sn = seen_ns > 0 ? (uint64_t)seen_ns : 0;
+    nvs_add(NVS_GQ, 1); nvs_add(NVS_GQ_NS, q); nvs_max(&g_nvs_gq_max, q);
+    nvs_add(NVS_GSEEN, 1); nvs_add(NVS_GSEEN_NS, sn);
+}
 static int g_nvs_on = -1;
 static int nvmtl_stats_on(void) {
     if (g_nvs_on < 0) { const char *e = getenv("NVMTL_STATS"); const char *p = getprogname();
@@ -43,7 +63,7 @@ static inline void nvs_scope_end(struct nvs_scope *s) { nvs_add(s->k, 1); nvs_ad
                            nvs_add(NVS_XLIB, 1); nvs_add(NVS_XLIB_NS, nvs_now() - nvs_t_); nvs_r_; })
 
 static void nvs_emit(const char *fmt, ...) {
-    char b[1200]; va_list a; va_start(a, fmt); vsnprintf(b, sizeof b, fmt, a); va_end(a);
+    char b[1600]; va_list a; va_start(a, fmt); vsnprintf(b, sizeof b, fmt, a); va_end(a);
 #if NVMTL_RELEASE
     (void)b;
 #else
@@ -60,7 +80,8 @@ static void nvmtl_stats_tick(void) {
     const uint64_t now = nvs_now(), l = atomic_load(&last);
     if (l && now - l < 10ull * 1000000000ull) return;
     if (!atomic_compare_exchange_strong(&last, &(uint64_t){l}, now)) return;
-    if (!l) { pthread_mutex_lock(&lk); for (int i = 0; i < NVS_N; i++) prev[i] = atomic_load(&g_nvs[i]); pthread_mutex_unlock(&lk); return; }
+    if (!l) { pthread_mutex_lock(&lk); for (int i = 0; i < NVS_N; i++) prev[i] = atomic_load(&g_nvs[i]); pthread_mutex_unlock(&lk);
+              atomic_store(&g_nvs_gpu_max, 0); atomic_store(&g_nvs_gq_max, 0); return; }
     uint64_t d[NVS_N];
     pthread_mutex_lock(&lk);
     for (int i = 0; i < NVS_N; i++) { const uint64_t v = atomic_load(&g_nvs[i]); d[i] = v - prev[i]; prev[i] = v; }
@@ -71,7 +92,9 @@ static void nvmtl_stats_tick(void) {
              "compute %llu %.0fms (vkCreate %llu %.0fms) | "
              "syncin %llu %lluKB syncout %llu %lluKB | submits %llu | import ok %llu %lluKB refused %llu %lluKB | copied buffers new %llu %lluKB | "
              "surface textures %llu %.0fms (keep %llu %.0fms, %lu entries) | "
-             "lowering memo %llu disk %llu %.0fms miss %llu %.0fms | pcache hit %llu miss %llu saved %llu %lluKB",
+             "lowering memo %llu disk %llu %.0fms miss %llu %.0fms | pcache hit %llu miss %llu saved %llu %lluKB | "
+             "gpu %llu busy %.0fms (%.0f%%) max %.1fms over8ms %llu | queue avg %.2fms max %.1fms | seen after avg %.2fms | "
+             "fence waits main %llu %.0fms other %llu %.0fms",
              tm.tm_hour, tm.tm_min, tm.tm_sec, (double)(now - l) / 1e9,
              (unsigned long long)d[NVS_FC_REQ], nvs_ms(d[NVS_FC_REQ_NS]), (unsigned long long)d[NVS_FC_MEMO],
              (unsigned long long)d[NVS_FC_DISK], nvs_ms(d[NVS_FC_DISK_NS]), (unsigned long long)d[NVS_FC_MISS], nvs_ms(d[NVS_FC_MISS_NS]),
@@ -91,7 +114,12 @@ static void nvmtl_stats_tick(void) {
              (unsigned long long)d[NVS_LOW_MEMO], (unsigned long long)d[NVS_LOW_DISK], nvs_ms(d[NVS_LOW_DISK_NS]),
              (unsigned long long)d[NVS_LOW_MISS], nvs_ms(d[NVS_LOW_MISS_NS]),
              (unsigned long long)d[NVS_PC_HIT], (unsigned long long)d[NVS_PC_MISS],
-             (unsigned long long)d[NVS_PC_SAVE], (unsigned long long)(d[NVS_PC_SAVE_B] >> 10));
+             (unsigned long long)d[NVS_PC_SAVE], (unsigned long long)(d[NVS_PC_SAVE_B] >> 10),
+             (unsigned long long)d[NVS_GPU], nvs_ms(d[NVS_GPU_NS]), (double)d[NVS_GPU_NS] * 100.0 / (double)(now - l),
+             nvs_ms(atomic_exchange(&g_nvs_gpu_max, 0)), (unsigned long long)d[NVS_GPU8],
+             d[NVS_GQ] ? nvs_ms(d[NVS_GQ_NS]) / (double)d[NVS_GQ] : 0.0, nvs_ms(atomic_exchange(&g_nvs_gq_max, 0)),
+             d[NVS_GSEEN] ? nvs_ms(d[NVS_GSEEN_NS]) / (double)d[NVS_GSEEN] : 0.0,
+             (unsigned long long)d[NVS_FWM], nvs_ms(d[NVS_FWM_NS]), (unsigned long long)d[NVS_FWO], nvs_ms(d[NVS_FWO_NS]));
 }
 // a host-pointer import refused: counted; the first 32 described with the VM system's view of that memory
 static void nvmtl_stats_refused(const void *ptr, size_t size, const char *where) {
