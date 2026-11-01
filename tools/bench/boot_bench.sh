@@ -55,6 +55,7 @@ case "\$1 \$2" in
             [ -n "\${FAKE_VCN_FAIL:-}" ] && { echo "vcn: PSP LOAD_IP_FW failed"; exit 1; }; echo "vcn: up";;
   "vcn adopt") touch $B/state/adopted; echo "vcn: adopt -> 0x0";;
   "vcn down") rm -f $B/state/adopted; echo "vcn: stopped";;
+  "hz 120") [ -n "\${FAKE_HZ_FAIL:-}" ] && { echo "hz: DMCUB does not take commands"; exit 4; }; echo "hz: 120";;
 esac
 exit 0
 EOF
@@ -111,6 +112,47 @@ PATH=$B/fake:$PATH bash "$B/phxboot.sh" & pb=$!
 for i in $(seq 1 50); do grep -q 'new RADV on trial' "$B/G/phxboot.log" 2>/dev/null && break; /usr/bin/sleep 0.1; done
 /usr/bin/sleep 1.5; kill -TERM $pb; wait $pb 2>/dev/null
 check "trap: pending back to 'new', the backup line kept, the new RADV still installed" "grep -q 'shutdown: marks cleared' $B/G/phxboot.log && [ \"\$(head -1 $B/G/radv.pending)\" = new ] && [ \"\$(sed -n 2p $B/G/radv.pending)\" = $B/old.dylib ] && [ \"\$(radv_now)\" = 'new radv' ]"
+
+echo "## A1. autorestore: 120 Hz fails at boot -> back on for the next boot"
+setup; touch "$B/G/phxboot-120" "$B/G/phxboot-gpucopy" "$B/G/phxboot-autorestore"
+FAKE_HZ_FAIL=1 boot
+check "120 Hz turned off by the fail-safe, then back on for the next boot (attempt 1)" "grep -q '120 Hz did not come up' $B/G/phxboot.log && grep -q 'autorestore: back on for the next boot (attempt 1 of 2): hz120' $B/G/phxboot.log && [ -e $B/G/phxboot-120 ] && [ \"\$(cat $B/G/autorestore.count)\" = 1 ] && [ ! -s $B/G/autorestore.wanted ]"
+
+echo "## A2. autorestore: the last boot hung in the 120 Hz switch and the SDMA minute (the 15:30 case)"
+setup; touch "$B/G/phxboot-autorestore" "$B/G/hz120.pending" "$B/G/gpucopy.pending" "$B/db/phxboot.pending"
+boot
+check "both turned off at the start, both back on at the end, no kill switch" "grep -q '120 Hz at boot off' $B/G/phxboot.log && grep -q 'SDMA copies off' $B/G/phxboot.log && grep -q 'autorestore: back on .*hz120 gpucopy' $B/G/phxboot.log && [ -e $B/G/phxboot-120 ] && [ -e $B/G/phxboot-gpucopy ] && [ ! -e $B/G/phxboot-off ]"
+
+echo "## A3. autorestore: 2 attempts in a row did not hold -> left off"
+setup; touch "$B/G/phxboot-autorestore" "$B/G/hz120.pending" "$B/db/phxboot.pending"; echo 2 > "$B/G/autorestore.count"
+boot
+check "third time: left off, said how to restore" "grep -q 'autorestore: 2 attempts in a row did not hold; left off: hz120' $B/G/phxboot.log && [ ! -e $B/G/phxboot-120 ] && [ ! -s $B/G/autorestore.wanted ]"
+
+echo "## A4. autorestore: a good boot sets the attempts back to 0"
+setup; touch "$B/G/phxboot-autorestore" "$B/G/phxboot-120"; echo 1 > "$B/G/autorestore.count"
+boot
+check "nothing turned off: count 0" "grep -q 'autorestore: a good boot, attempts back to 0' $B/G/phxboot.log && [ \"\$(cat $B/G/autorestore.count)\" = 0 ]"
+
+echo "## A5. autorestore: the bring-up hung (mark left) -> kill switch; the boot after clears it"
+setup; touch "$B/G/phxboot-autorestore" "$B/db/phxboot.pending"
+boot
+check "kill switch set, GPU and M2 wanted back" "grep -q 'previous attempt did not finish' $B/G/phxboot.log && [ -e $B/G/phxboot-off ] && grep -qx gpu $B/G/autorestore.wanted && grep -qx m2 $B/G/autorestore.wanted"
+: > "$B/G/phxboot.log"; boot
+check "next boot: kill switch present -> cleared for the boot after, M2 armed (attempt 1)" "grep -q 'kill switch present' $B/G/phxboot.log && grep -q 'autorestore: back on .*gpu m2' $B/G/phxboot.log && [ ! -e $B/G/phxboot-off ] && [ -e $B/G/phxboot-m2 ] && grep -q 'nvram phxfb-boot=1' $B/actions.log"
+
+echo "## A6. no autorestore flag: the fail-safes leave things off, as before"
+setup; touch "$B/G/hz120.pending" "$B/db/phxboot.pending"
+boot
+check "120 Hz stays off, no autorestore line" "[ ! -e $B/G/phxboot-120 ] && ! grep -q autorestore $B/G/phxboot.log"
+
+echo "## A7. restore_gpu.sh: everything on for the next boot"
+setup; touch "$B/G/phxboot-off" "$B/db/phxboot.pending" "$B/G/hz120.pending"; echo hz120 > "$B/G/autorestore.wanted"; echo 2 > "$B/G/autorestore.count"
+mkdir -p "$B/LD" && touch "$B/LD/local.phxboot.plist"
+sed -e "s|/Users/Shared/gpu|$B/G|g; s|/var/db/phxboot.pending|$B/db/phxboot.pending|g; s|/var/log/phxboot.log|$B/G/phxboot.log|g" \
+    -e "s|/Library/LaunchDaemons|$B/LD|g" "$R/tools/phxctl/restore_gpu.sh" > "$B/restore_gpu.sh"
+PATH=$B/fake:$PATH bash "$B/restore_gpu.sh" --no-reboot < /dev/null > "$B/r.txt" 2>&1
+check "flags on, marks and kill switch gone, attempts 0, NVRAM armed" "for f in phxboot-m2 phxboot-120 phxboot-gpucopy phxboot-vcn phxboot-autorestore; do [ -e $B/G/\$f ] || exit 1; done; [ ! -e $B/G/phxboot-off ] && [ ! -e $B/db/phxboot.pending ] && [ ! -e $B/G/hz120.pending ] && [ \"\$(cat $B/G/autorestore.count)\" = 0 ] && [ ! -e $B/G/autorestore.wanted ] && grep -q 'nvram phxfb-boot=1' $B/actions.log"
+check "and the first boot after it runs all of it" "boot; grep -q 'panel at 120 Hz\\|hz: 120' $B/G/phxboot.log $B/actions.log && grep -q 'frames copied by SDMA' $B/G/phxboot.log && grep -q 'VCN up and handed' $B/G/phxboot.log"
 
 echo "## 7. update_radv.sh: install, then --undo"
 setup; mkdir -p "$B/pkg/nvmtl"; echo "newest radv" > "$B/pkg/nvmtl/libvulkan_radeon.dylib"; echo "installed radv" > "$B/GB/nvmtl/libvulkan_radeon.dylib"

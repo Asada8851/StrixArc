@@ -9,6 +9,8 @@
 # A new RADV (update_radv.sh leaves $G/radv.pending) is kept only once WindowServer got through its watch on it; a boot
 # on it that does not puts the previous one back. VCN at boot ($G/phxboot-vcn): up and handed to PhxBringup after the
 # watch; a boot that hangs in it turns it off for the next ones.
+# Autorestore ($G/phxboot-autorestore, set by restore_gpu.sh): what a fail-safe turned off is turned on again for the
+# boot after the next one that gets far enough, at most twice in a row; a boot with everything working resets that.
 G=/Users/Shared/gpu; export HOME=/Users/Shared
 LOG=/var/log/phxboot.log; MARK=/var/db/phxboot.pending; OFF=$G/phxboot-off
 ALLOW=/Library/GPUBundles/nvmtl-allow.txt; DR=/Library/Logs/DiagnosticReports
@@ -21,6 +23,28 @@ echo "== $(date '+%F %T') phxboot"
 [ -f $G/nullarc_logs.sh ] && ( sleep 100; NULLARC_LOGS_DEST=$G/logs bash $G/nullarc_logs.sh atboot
     ls -1dt $G/logs/*-atboot 2>/dev/null | tail -n +7 | while IFS= read -r d; do rm -rf "$d"; done ) >/dev/null 2>&1 &
 release() { sysctl -w debug.phxfb_hold=0 >/dev/null 2>&1; }
+# Autorestore. want_back <m2|hz120|gpucopy|vcn|gpu>: a fail-safe just turned that off; autorestore (at the end of a boot
+# that got that far) turns the wanted ones on for the next boot, counting attempts in a row ($G/autorestore.count, at
+# most 2); a boot through WindowServer's watch with nothing turned off sets the count back to 0.
+AR=$G/phxboot-autorestore; ARW=$G/autorestore.wanted; ARC=$G/autorestore.count; REMOVED=""
+want_back() { REMOVED="$REMOVED $1"; [ -e "$AR" ] || return 0; grep -qx "$1" "$ARW" 2>/dev/null || echo "$1" >> "$ARW"; sync; }
+autorestore() {
+    [ -e "$AR" ] && [ -s "$ARW" ] || return 0
+    local n f what; n=$(cat "$ARC" 2>/dev/null || echo 0); what=$(tr '\n' ' ' < "$ARW")
+    if [ "$n" -ge 2 ]; then
+        echo "autorestore: 2 attempts in a row did not hold; left off: $what(sudo bash ~/gpu/restore_gpu.sh turns them on again)"
+        rm -f "$ARW"; sync; return 0
+    fi
+    for f in $(cat "$ARW"); do case $f in
+        m2) touch $G/phxboot-m2; nvram phxfb-boot=1 ;;
+        hz120) touch $G/phxboot-120 ;;
+        gpucopy) touch $G/phxboot-gpucopy ;;
+        vcn) touch $G/phxboot-vcn ;;
+        gpu) rm -f "$OFF" ;;
+    esac; done
+    echo $(( n + 1 )) > "$ARC"; rm -f "$ARW"; sync
+    echo "autorestore: back on for the next boot (attempt $(( n + 1 )) of 2): $what"
+}
 # $G/radv.pending: line 1 "new" (installed, not yet run by WindowServer) or "tried" (this or the last boot runs it),
 # line 2 the previous RADV's copy. radv_back puts that copy back.
 RADV=/Library/GPUBundles/nvmtl/libvulkan_radeon.dylib
@@ -51,28 +75,28 @@ m2_fail() {
         echo "M2 failed ($1) on a new RADV: the previous RADV back, M2 kept, rebooting"
         radv_back; rm -f "$MARK" $G/hz120.pending; [ -e $G/phxboot-m2 ] && nvram phxfb-boot=1; sync; shutdown -r now; exit 0
     fi
-    echo "M2 failed ($1): PhxAMDFB off, rebooting"
+    echo "M2 failed ($1): PhxAMDFB off, rebooting"; want_back m2
     apps_only; sysctl -w debug.phxagdc=0 >/dev/null 2>&1
     nvram -d phxfb-boot; rm -f "$MARK" $G/phxboot-m2; sync; shutdown -r now; exit 0
 }
 # PhxAMDFB comes from the Aux KC, which loads well after PhxBringup: wait for the panel's framebuffer (PhxAMDFB, or
 # IONDRV when PhxAMDFB was not armed) before telling which one took it
 wait_fb() { for i in $(seq 1 90); do ioreg -rc IOFramebuffer -d0 | grep -q 'class ' && break; sleep 1; done; }
-if [ -e "$OFF" ]; then echo "kill switch present: nothing to do"; release; exit 0; fi
+if [ -e "$OFF" ]; then echo "kill switch present: nothing to do"; release; autorestore; exit 0; fi
 # The boot before turned SDMA copies on (as WindowServer got the panel) and never got a minute past it: the hang is put
 # on SDMA alone - SDMA copies off, the bring-up mark cleared so no kill switch, WindowServer stays on the GPU (build 38
 # hung WindowServer's display pipe that way, 2026-10-26 22:11)
 if [ -e $G/hz120.pending ]; then
     echo "the last boot did not get through the switch to 120 Hz: 120 Hz at boot off ($G/phxboot-120 removed)"
-    rm -f $G/hz120.pending $G/phxboot-120 "$MARK"; sync
+    rm -f $G/hz120.pending $G/phxboot-120 "$MARK"; sync; want_back hz120
 fi
 if [ -e $G/gpucopy.pending ]; then
     echo "the last boot hung within a minute of turning SDMA copies on: SDMA copies off ($G/phxboot-gpucopy removed)"
-    rm -f $G/gpucopy.pending $G/phxboot-gpucopy "$MARK"; sync
+    rm -f $G/gpucopy.pending $G/phxboot-gpucopy "$MARK"; sync; want_back gpucopy
 fi
 if [ -e $G/vcn.pending ]; then
     echo "the last boot hung within 20 s of bringing VCN up: VCN at boot off ($G/phxboot-vcn removed)"
-    rm -f $G/vcn.pending $G/phxboot-vcn "$MARK"; sync
+    rm -f $G/vcn.pending $G/phxboot-vcn "$MARK"; sync; want_back vcn
 fi
 # a boot already ran WindowServer on the new RADV and ended before its watch passed (a hang, the power button): the RADV
 # is the suspect, the previous one goes back before WindowServer loads the plugin (no kill switch for it)
@@ -82,7 +106,7 @@ if [ "$(radv_state)" = tried ]; then
 fi
 if [ -e "$MARK" ]; then
     echo "previous attempt did not finish: phxboot and PhxAMDFB off"
-    touch "$OFF"; rm -f "$MARK"; nvram -d phxfb-boot; sync
+    touch "$OFF"; rm -f "$MARK"; nvram -d phxfb-boot; sync; want_back gpu; want_back m2
     wait_fb; ioreg -rc PhxAMDFB -d0 | grep -q PhxAMDFB && { echo "PhxAMDFB took the panel: rebooting"; shutdown -r now; }
     release; exit 0
 fi
@@ -134,7 +158,7 @@ if [ $M2 = 1 ]; then
             echo "panel at 120 Hz ($(grep '^hz: done' $G/logs/hz120-boot.txt | cut -c5-)); PhxAMDFB reports $(sysctl -n debug.phxfb_remeasure 2>/dev/null) mHz"
         else
             echo "120 Hz did not come up (rc $rc, $G/logs/hz120-boot.txt): back to 60 Hz, 120 Hz at boot off"
-            rm -f $G/phxboot-120
+            rm -f $G/phxboot-120; want_back hz120
             HZ_QUIET=1 $G/phxctl/mesboot hz 60 >> $G/logs/hz120-boot.txt 2>&1; rc=$?
             sysctl -w debug.phxfb_remeasure=1 >/dev/null 2>&1
             if [ $rc != 0 ]; then
@@ -169,6 +193,8 @@ if [ $M2 = 1 ]; then
     echo "WindowServer pid $(pgrep -x WindowServer), frames on the panel $(sysctl -n debug.nvaccel_iop_ok)"
     rm -f $G/hz120.pending; sync
     [ -e $G/radv.pending ] && { rm -f $G/radv.pending; sync; echo "the new RADV kept: WindowServer got through its watch on it"; }
+    # through the watch with nothing turned off: the autorestore attempts start from 0 again
+    [ -z "$REMOVED" ] && [ -e "$AR" ] && [ "$(cat "$ARC" 2>/dev/null || echo 0)" != 0 ] && { echo 0 > "$ARC"; echo "autorestore: a good boot, attempts back to 0"; }
 else
     release
     # no WindowServer on the GPU: nothing tells about a new RADV this boot, it waits for one that has
@@ -191,10 +217,11 @@ if [ -e $G/phxboot-vcn ]; then
         { $G/phxctl/mesboot vcn up $VF && $G/phxctl/mesboot vcn ringtest 3 && $G/phxctl/mesboot vcn adopt $VF; } > $VL 2>&1; rc=$?
         if [ $rc = 0 ] && ioreg -rc PhxBringup -d1 | grep -q '"phx-vcn" = 1'; then echo "VCN up and handed to PhxBringup: video decode for clients"
         else echo "VCN at boot failed (rc $rc, $VL): VCN down, VCN at boot off ($G/phxboot-vcn removed)"
-             $G/phxctl/mesboot vcn down >> $VL 2>&1; rm -f $G/phxboot-vcn; fi
+             $G/phxctl/mesboot vcn down >> $VL 2>&1; rm -f $G/phxboot-vcn; want_back vcn; fi
         ( sleep 20; rm -f $G/vcn.pending; sync ) &
     fi
 fi
+autorestore
 [ -e $G/phxboot-m2 ] && nvram phxfb-boot=1 && echo "PhxAMDFB armed for the next boot"
 rm -f "$MARK"; sync
 echo "done $(date '+%T')"
@@ -213,7 +240,7 @@ watch_hangs() {
             echo $now >> $G/hang-reboots
             if [ $(awk -v t=$((now - 3600)) '$1 > t' $G/hang-reboots | wc -l) -ge 3 ]; then
                 echo "3 GPU hangs within an hour: WindowServer goes back to the firmware framebuffer"
-                rm -f $G/phxboot-m2; nvram -d phxfb-boot
+                rm -f $G/phxboot-m2; nvram -d phxfb-boot; want_back m2
             fi
             sync; ${PHX_REBOOT:-shutdown -r now}; return
         fi

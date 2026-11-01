@@ -87,6 +87,15 @@ if [ -f "$HERE/HZ120" ] && [ "$(cat $G/.hz120-round 2>/dev/null)" != "$ROUND" ];
     sudo touch $G/phxboot-120 && echo "$ROUND" | sudo tee $G/.hz120-round >/dev/null
     say "120 Hz at boot: on (sudo rm $G/phxboot-120 turns it off)"
 fi
+# 5a. after a crash turned things off: restore_gpu.sh once for a round folder that has the file RESTORE (the GPU, M2,
+# 120 Hz, SDMA copies, VCN at boot back on for the next boot, autorestore on from then)
+if [ -f "$HERE/RESTORE" ] && [ -f "$HERE/gpu/restore_gpu.sh" ] && [ "$(cat $G/.restore-round 2>/dev/null)" != "$ROUND" ]; then
+    sudo bash "$HERE/gpu/restore_gpu.sh" --no-reboot | head -1 && echo "$ROUND" | sudo tee $G/.restore-round >/dev/null
+    say "restored for the next boot: GPU, WindowServer on it, 120 Hz, SDMA copies, VCN; autorestore on"
+fi
+ioreg -rc PhxAMDFB -d0 | grep -q PhxAMDFB || { [ -e $G/phxboot-m2 ] && need_reboot "WindowServer on the GPU is on, this boot is on the firmware framebuffer"; }
+[ -e $G/phxboot-gpucopy ] && [ "$(sysctl -n debug.phxscanout_state 2>/dev/null)" != on ] && [ ! -e /var/db/phxboot.pending ] &&
+    need_reboot "SDMA copies at boot are on, this boot copies frames with the CPU"
 # 5b. VCN at boot ($G/phxboot-vcn): turned on once for a round whose folder has the file VCNBOOT; phxboot removes it
 # after a boot that hung bringing VCN up, and go.sh does not put it back that round
 if [ -f "$HERE/VCNBOOT" ] && [ "$(cat $G/.vcnboot-round 2>/dev/null)" != "$ROUND" ]; then
