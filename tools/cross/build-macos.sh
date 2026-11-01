@@ -59,10 +59,13 @@ clang $UCF -fobjc-arc "$ROOT/tools/yuvprobe/yuvprobe.m" -framework Foundation -f
     -framework IOSurface -framework CoreMedia -framework AVFoundation -framework VideoToolbox -framework QuartzCore \
     -framework AppKit -framework CoreAudio -o "$OUT/yuvprobe"
 clang $UCF -I"$ROOT/src/phxbringup" -I"$ROOT/src/amd" "$ROOT/tools/vcnjob/vcnjob.c" -framework IOKit -o "$OUT/vcnjob"
+# hostimport_probe: which kinds of memory PhxBringup takes as a host import (W0b)
+clang $UCF -I"$ROOT/src/phxbringup" "$ROOT/tools/hostimport_probe/hostimport_probe.c" -framework IOKit -framework IOSurface \
+    -framework CoreFoundation -o "$OUT/hostimport_probe"
 # vkvideo: RADV's Vulkan Video decode without a loader; the Vulkan headers come from the build host (vulkan-headers),
 # only those two directories, next to the macOS SDK
 VKH=$OBJ/vkinclude; mkdir -p "$VKH"
 for d in vulkan vk_video; do [ -d /usr/include/$d ] && ln -sfn /usr/include/$d "$VKH/$d"; done
 if [ -e "$VKH/vulkan/vulkan.h" ]; then clang $UCF -I"$VKH" "$ROOT/tools/vkvideo/vkvideo.c" -o "$OUT/vkvideo"
 else echo "no /usr/include/vulkan: vkvideo not built"; fi
-echo "built: $OUT/PhxBringup.kext $OUT/PhxAccel.kext $OUT/mesboot $OUT/yuvprobe $OUT/vcnjob $OUT/vkvideo"
+echo "built: $OUT/PhxBringup.kext $OUT/PhxAccel.kext $OUT/mesboot $OUT/yuvprobe $OUT/vcnjob $OUT/hostimport_probe $OUT/vkvideo"

@@ -22,7 +22,7 @@ static const uint64_t kVisTotal = 256ull << 20, kHiTotal = 1536ull << 20, kGttCa
 static struct {
    int open, hello, vcn;
    int ctx[PHXN_MAX_CTX + 1];
-   struct { uint8_t *mem; uint64_t size; uint32_t domain, bits; } bo[PHXN_MAX_BOS];
+   struct { uint8_t *mem; uint64_t size; uint32_t domain, bits; int host; } bo[PHXN_MAX_BOS];
    struct { int used; uint32_t handle; uint64_t va, size, off; uint32_t flags; } map[MAX_MAPS];
    uint64_t visUsed, hiUsed, gttUsed, emitted;
    unsigned vcnWrites, vcnUnknown;
@@ -191,6 +191,19 @@ static IOReturn sel_bocreate(struct args *a)         /* doBoCreate */
    a->out[0] = h; a->out[1] = size; a->out[2] = domain; a->out[3] = bits;
    return kIOReturnSuccess;
 }
+static IOReturn sel_boimporthost(struct args *a)     /* doBoImportHost: the caller's pages, page-aligned, in place */
+{
+   if (!shape(a, 4, 4, 0, 0)) return kIOReturnBadArgument;
+   const uint64_t va = a->in[0], size = a->in[1];
+   if (!va || !size || (va & 4095) || (size & 4095) || a->in[2] || a->in[3]) return kIOReturnBadArgument;
+   if (size > (1024ull << 20)) return kIOReturnNoMemory;
+   uint32_t h = 1;
+   while (h < PHXN_MAX_BOS && m.bo[h].mem) h++;
+   if (h >= PHXN_MAX_BOS) return kIOReturnNoResources;
+   m.bo[h].mem = (uint8_t *)(uintptr_t)va; m.bo[h].size = size; m.bo[h].domain = 2; m.bo[h].bits = 0; m.bo[h].host = 1;
+   a->out[0] = h; a->out[1] = size; a->out[2] = 0; a->out[3] = 0;
+   return kIOReturnSuccess;
+}
 static IOReturn sel_bofree(struct args *a)           /* doBoFree: its mappings go with it */
 {
    if (!shape(a, 1, 0, 0, 0)) return kIOReturnBadArgument;
@@ -198,6 +211,7 @@ static IOReturn sel_bofree(struct args *a)           /* doBoFree: its mappings g
    if (h == 0 || h >= PHXN_MAX_BOS || !m.bo[h].mem) return kIOReturnNotFound;
    for (int i = 0; i < MAX_MAPS; i++)
       if (m.map[i].used && m.map[i].handle == h) m.map[i].used = 0;
+   if (m.bo[h].host) { memset(&m.bo[h], 0, sizeof m.bo[h]); return kIOReturnSuccess; }   /* the caller's pages stay */
    if (m.bo[h].domain == 2) m.gttUsed -= m.bo[h].size;
    else if (m.bo[h].bits & PHXN_PLACED_HI_POOL) m.hiUsed -= m.bo[h].size;
    else m.visUsed -= m.bo[h].size;
@@ -300,6 +314,7 @@ kern_return_t IOConnectCallMethod(io_connect_t c, uint32_t sel, const uint64_t *
    case PHXN_SEL_QUERYINFO: r = sel_queryinfo(&a); break;
    case PHXN_SEL_BOCREATE: r = sel_bocreate(&a); break;
    case PHXN_SEL_BOFREE: r = sel_bofree(&a); break;
+   case PHXN_SEL_BOIMPORTHOST: r = sel_boimporthost(&a); break;
    case PHXN_SEL_GEMVA: r = sel_gemva(&a); break;
    case PHXN_SEL_CTX: r = sel_ctx(&a); break;
    case PHXN_SEL_SUBMIT: r = sel_submit(&a); break;

@@ -49,7 +49,7 @@ static void phxRunAtexit() {
 __attribute__((used, section("__DATA,__mod_term_func,mod_term_funcs"))) static void (*const gPhxTerm)() = phxRunAtexit;
 }
 
-#define PHX_KEXT_BUILD 44u
+#define PHX_KEXT_BUILD 45u
 
 // debug.phxbos_flush: how a client's BOs are made coherent around each submission and each completed wait.
 // 2 = clflush every line (the bring-up way), 1 = clflushopt (the same lines, pipelined), 0 = none (the GPU maps system
@@ -61,6 +61,10 @@ SYSCTL_INT(_debug, OID_AUTO, phxvcn_sem_miss, CTLFLAG_RD | CTLFLAG_LOCKED, (int 
            "MMHUB TLB flushes done without the ENG17 semaphore");
 SYSCTL_INT(_debug, OID_AUTO, phxvcn_ack_miss, CTLFLAG_RD | CTLFLAG_LOCKED, (int *)&gVcnAckMiss, 0,
            "MMHUB TLB flushes not acked within 1 ms");
+// build 45: host imports of read-only memory (the GPU maps them without write access)
+static volatile SInt32 gHostRoImports;
+SYSCTL_INT(_debug, OID_AUTO, phxhost_ro_imports, CTLFLAG_RD | CTLFLAG_LOCKED, (int *)&gHostRoImports, 0,
+           "host imports of read-only memory since boot");
 // build 44: VCN jobs clients put on the ring since boot - a player decoding on VCN makes it grow, without root
 static volatile SInt32 gVcnJobs;
 SYSCTL_INT(_debug, OID_AUTO, phxvcn_jobs, CTLFLAG_RD | CTLFLAG_LOCKED, (int *)&gVcnJobs, 0,
@@ -171,7 +175,7 @@ public:
     // one GPUVM context (VMID 8..15) per client process: RADV instances allocate VAs independently
     uint32_t vmidAlloc();
     void vmidFree(uint32_t vmid, uint64_t lastSeq);
-    IOReturn vmMap(uint32_t vmid, uint64_t va, IOMemoryDescriptor *md, uint64_t off, uint64_t size);
+    IOReturn vmMap(uint32_t vmid, uint64_t va, IOMemoryDescriptor *md, uint64_t off, uint64_t size, bool readOnly = false);
     IOReturn vmUnmap(uint32_t vmid, uint64_t va, uint64_t size);
     IOReturn gpuSubmit(uint32_t vmid, bool gfx, const uint64_t *ibVa, const uint32_t *ibDw, uint32_t n, uint64_t *seq);
     // Build 42: VCN 4.0.5 (Strix Point's video engine). `mesboot vcn up` powers it up, has the PSP load its firmware
@@ -360,6 +364,7 @@ private:
         uint32_t bits;
         uint8_t *kva;             // the kernel's view of the BO; NULL for host imports, which the kernel never reads
         bool host;
+        bool readOnly{false};     // a host import of memory the caller maps read-only: the GPU gets no write access
     };
     struct Map {
         bool used;
@@ -532,6 +537,7 @@ void PhxBringup::stop(IOService *provider) {
         sysctl_unregister_oid(&sysctl__debug_phxvcn_sem_miss);
         sysctl_unregister_oid(&sysctl__debug_phxvcn_ack_miss);
         sysctl_unregister_oid(&sysctl__debug_phxvcn_jobs);
+        sysctl_unregister_oid(&sysctl__debug_phxhost_ro_imports);
         sysctl_unregister_oid(&sysctl__debug_phxscanout_verify);
         sysctl_unregister_oid(&sysctl__debug_phxscanout_state);
         sysctl_unregister_oid(&sysctl__debug_phxscanout_copies);
@@ -754,6 +760,7 @@ IOReturn PhxBringup::sysMem(uint64_t op, uint64_t a, uint64_t b, uint64_t *out0,
 // PTEs with MTYPE 4, invalidation on engine 17, and an ACQUIRE/RELEASE_MEM GL2 writeback after each IB.
 static constexpr uint32_t kFirstUserVmid = 8, kNumUserVmids = 8;   // VMIDs 8..15, lent to client contexts (vmBind)
 static constexpr uint64_t kPteSysFlags = 0x77ull | (4ull << 48);  // VALID SYSTEM SNOOPED EXEC READ WRITE, MTYPE 4
+static constexpr uint64_t kPteWrite = 0x40ull;                      // cleared for read-only host imports
 static constexpr uint64_t kPtAddrMask = 0x0000FFFFFFFFF000ull;
 // GC registers from the chip profile (absolute dword index): context n = context 0 + n (CNTL) / + 2n (address pairs);
 // TLB invalidations go through engine 17, the one amdgpu uses for GMC flushes.
@@ -1003,7 +1010,7 @@ IOReturn PhxBringup::claimAccel() {
     return kIOReturnSuccess;
 }
 
-IOReturn PhxBringup::vmMap(uint32_t handle, uint64_t va, IOMemoryDescriptor *md, uint64_t off, uint64_t size) {
+IOReturn PhxBringup::vmMap(uint32_t handle, uint64_t va, IOMemoryDescriptor *md, uint64_t off, uint64_t size, bool readOnly) {
     if (!vmCtx(handle))
         return kIOReturnNotReady;
     VmCtx &c = vm[handle - 1];
@@ -1017,7 +1024,7 @@ IOReturn PhxBringup::vmMap(uint32_t handle, uint64_t va, IOMemoryDescriptor *md,
             r = pa ? kIOReturnNoMemory : kIOReturnVMError;
             break;
         }
-        *pte = (pa & kPtAddrMask) | kPteSysFlags;
+        *pte = (pa & kPtAddrMask) | (readOnly ? kPteSysFlags & ~kPteWrite : kPteSysFlags);
         flushLine(pte);
     }
     if (c.hw)   // an unbound context is flushed when it is next bound
@@ -2197,6 +2204,7 @@ IOReturn PhxBringup::newUserClient(task_t owningTask, void *securityID, UInt32 t
         sysctl_register_oid(&sysctl__debug_phxvcn_sem_miss);
         sysctl_register_oid(&sysctl__debug_phxvcn_ack_miss);
         sysctl_register_oid(&sysctl__debug_phxvcn_jobs);
+        sysctl_register_oid(&sysctl__debug_phxhost_ro_imports);
         sysctl_register_oid(&sysctl__debug_phxscanout_verify);
         sysctl_register_oid(&sysctl__debug_phxscanout_state);
         sysctl_register_oid(&sysctl__debug_phxscanout_copies);
@@ -2550,13 +2558,26 @@ IOReturn IOAccelPhxNativeClient::doBoImportHost(IOExternalMethodArguments *a) {
     IOMemoryDescriptor *md = IOMemoryDescriptor::withAddressRange(va, size, kIODirectionInOut, task);
     if (!md)
         return kIOReturnNoMemory;
-    const IOReturn r = md->prepare();
+    IOReturn r = md->prepare();
+    bool readOnly = false;
     if (r != kIOReturnSuccess) {
+        // Memory the caller maps read-only cannot be wired for writing (KERN_PROTECTION_FAILURE); wired for the device
+        // to read it is (build 45). WindowServer hands the Metal plugin such buffers (newBufferWithBytesNoCopy on r--
+        // pages): refused, the plugin copied each of them in full at every submission - gigabytes a second (W0b).
         md->release();
-        return r;
+        md = IOMemoryDescriptor::withAddressRange(va, size, kIODirectionOut, task);
+        if (!md)
+            return kIOReturnNoMemory;
+        r = md->prepare();
+        if (r != kIOReturnSuccess) {
+            md->release();
+            return r;
+        }
+        readOnly = true;
+        OSIncrementAtomic(&gHostRoImports);
     }
     hostUsed += size;
-    bos[h] = Bo{md, size, 2, 0, nullptr, true};
+    bos[h] = Bo{md, size, 2, 0, nullptr, true, readOnly};
     a->scalarOutput[0] = h;
     a->scalarOutput[1] = size;
     a->scalarOutput[2] = 0;
@@ -2605,7 +2626,7 @@ IOReturn IOAccelPhxNativeClient::doGemVa(IOExternalMethodArguments *a) {
             return kIOReturnNoMemory;
         maps[freei] = Map{true, v->handle, va, v->map_size, v->offset_in_bo, v->flags};
         if (owner->gpuReady()) {
-            const IOReturn r = ensureVmid() ? owner->vmMap(vmid, va, b->md, v->offset_in_bo, v->map_size) : kIOReturnNoResources;
+            const IOReturn r = ensureVmid() ? owner->vmMap(vmid, va, b->md, v->offset_in_bo, v->map_size, b->readOnly) : kIOReturnNoResources;
             if (r != kIOReturnSuccess) {
                 maps[freei].used = false;
                 return r;
