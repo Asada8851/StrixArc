@@ -4,6 +4,7 @@
 // translator's own time; uncached variants), pipeline creation (Vulkan, RADV's compile inside), the per-submission copies
 // of buffers whose memory could not be imported (sync in/out, bytes), submissions, host-pointer imports taken / refused;
 // IOSurface wrappers (newTextureWithDescriptor:iosurface:plane:, of it the keep table's insert, and its entries);
+// the lowered-shader cache (in memory / from disk / lowered now) and the pipeline cache (hits, compiles, saves: nvmtl_pcache.h);
 // each of the first refusals also on a line of its own, with what the VM system says about that memory (protection,
 // sharing, the allocator's tag). Written past nvlog's per-site limit, to the same places (syslog + the plugin's log file).
 // Part of the single translation unit NVMTLDevice.m builds (included after nvlog).
@@ -18,6 +19,8 @@ enum {
     NVS_SUBMIT, NVS_SUBMIT_X, NVS_IMPORT_OK, NVS_IMPORT_OK_B, NVS_IMPORT_NO, NVS_IMPORT_NO_B, NVS_COPYBUF, NVS_COPYBUF_B,
     NVS_XLIB, NVS_XLIB_NS, NVS_VKGP, NVS_VKGP_NS, NVS_VKCP, NVS_VKCP_NS,
     NVS_STEX, NVS_STEX_NS, NVS_SKEEP, NVS_SKEEP_NS,
+    NVS_LOW_MEMO, NVS_LOW_MEMO_X, NVS_LOW_DISK, NVS_LOW_DISK_NS, NVS_LOW_MISS, NVS_LOW_MISS_NS,
+    NVS_PC_HIT, NVS_PC_HIT_X, NVS_PC_MISS, NVS_PC_MISS_X, NVS_PC_SAVE, NVS_PC_SAVE_B,
     NVS_N
 };
 static _Atomic uint64_t g_nvs[NVS_N];
@@ -40,7 +43,7 @@ static inline void nvs_scope_end(struct nvs_scope *s) { nvs_add(s->k, 1); nvs_ad
                            nvs_add(NVS_XLIB, 1); nvs_add(NVS_XLIB_NS, nvs_now() - nvs_t_); nvs_r_; })
 
 static void nvs_emit(const char *fmt, ...) {
-    char b[900]; va_list a; va_start(a, fmt); vsnprintf(b, sizeof b, fmt, a); va_end(a);
+    char b[1200]; va_list a; va_start(a, fmt); vsnprintf(b, sizeof b, fmt, a); va_end(a);
 #if NVMTL_RELEASE
     (void)b;
 #else
@@ -67,7 +70,8 @@ static void nvmtl_stats_tick(void) {
              "xlate_fc %llu %.0fms variant %llu %.0fms translator calls %llu %.0fms | pipelines render %llu %.0fms (vkCreate %llu %.0fms) "
              "compute %llu %.0fms (vkCreate %llu %.0fms) | "
              "syncin %llu %lluKB syncout %llu %lluKB | submits %llu | import ok %llu %lluKB refused %llu %lluKB | copied buffers new %llu %lluKB | "
-             "surface textures %llu %.0fms (keep %llu %.0fms, %lu entries)",
+             "surface textures %llu %.0fms (keep %llu %.0fms, %lu entries) | "
+             "lowering memo %llu disk %llu %.0fms miss %llu %.0fms | pcache hit %llu miss %llu saved %llu %lluKB",
              tm.tm_hour, tm.tm_min, tm.tm_sec, (double)(now - l) / 1e9,
              (unsigned long long)d[NVS_FC_REQ], nvs_ms(d[NVS_FC_REQ_NS]), (unsigned long long)d[NVS_FC_MEMO],
              (unsigned long long)d[NVS_FC_DISK], nvs_ms(d[NVS_FC_DISK_NS]), (unsigned long long)d[NVS_FC_MISS], nvs_ms(d[NVS_FC_MISS_NS]),
@@ -83,7 +87,11 @@ static void nvmtl_stats_tick(void) {
              (unsigned long long)d[NVS_IMPORT_NO], (unsigned long long)(d[NVS_IMPORT_NO_B] >> 10),
              (unsigned long long)d[NVS_COPYBUF], (unsigned long long)(d[NVS_COPYBUF_B] >> 10),
              (unsigned long long)d[NVS_STEX], nvs_ms(d[NVS_STEX_NS]), (unsigned long long)d[NVS_SKEEP], nvs_ms(d[NVS_SKEEP_NS]),
-             atomic_load_explicit(&g_surface_keep_n, memory_order_relaxed));
+             atomic_load_explicit(&g_surface_keep_n, memory_order_relaxed),
+             (unsigned long long)d[NVS_LOW_MEMO], (unsigned long long)d[NVS_LOW_DISK], nvs_ms(d[NVS_LOW_DISK_NS]),
+             (unsigned long long)d[NVS_LOW_MISS], nvs_ms(d[NVS_LOW_MISS_NS]),
+             (unsigned long long)d[NVS_PC_HIT], (unsigned long long)d[NVS_PC_MISS],
+             (unsigned long long)d[NVS_PC_SAVE], (unsigned long long)(d[NVS_PC_SAVE_B] >> 10));
 }
 // a host-pointer import refused: counted; the first 32 described with the VM system's view of that memory
 static void nvmtl_stats_refused(const void *ptr, size_t size, const char *where) {

@@ -405,15 +405,22 @@ static VkResult nvmtl_opaque_CreateCommandPool(VkDevice dev, const VkCommandPool
     if (result == VK_SUCCESS) *out = handle;
     return result;
 }
+// W2b: pipelines (and lowered shaders) kept between starts
+#include "nvmtl_pcache.h"
 static VkResult nvmtl_opaque_CreateGraphicsPipelines(VkDevice dev, VkPipelineCache cache, uint32_t count, const VkGraphicsPipelineCreateInfo *info, const VkAllocationCallbacks *allocator, void **out)
 {
     if (count != 1) return VK_ERROR_INITIALIZATION_FAILED;
     VkPipeline handle = VK_NULL_HANDLE;
     VkGraphicsPipelineCreateInfo pinfo;
     if (g_pstat) { pinfo = *info; pinfo.flags |= VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR; info = &pinfo; }
+    // the process's pipeline cache where none was given, with feedback saying whether it had the pipeline
+    VkPipelineCreationFeedback fb = { 0 };
+    VkPipelineCreationFeedbackCreateInfo fci = { VK_STRUCTURE_TYPE_PIPELINE_CREATION_FEEDBACK_CREATE_INFO, info->pNext, &fb, 0, NULL };
+    const int pc = !cache && (cache = nvmtl_pcache_get());
+    if (pc) { if (info != &pinfo) pinfo = *info; pinfo.pNext = &fci; info = &pinfo; }
     NVS_TIME(NVS_VKGP);
     VkResult result = pvkCreateGraphicsPipelines(dev, cache, count, info, allocator, &handle);
-    if (result == VK_SUCCESS) *out = handle;
+    if (result == VK_SUCCESS) { *out = handle; if (pc) nvmtl_pcache_note(&fb); }
     else if (handle) pvkDestroyPipeline(dev, handle, allocator);
     return result;
 }
@@ -450,9 +457,14 @@ static VkResult nvmtl_opaque_CreateComputePipelines(VkDevice dev, VkPipelineCach
 {
     if (count != 1) return VK_ERROR_INITIALIZATION_FAILED;
     VkPipeline handle = VK_NULL_HANDLE;
+    VkComputePipelineCreateInfo pinfo;
+    VkPipelineCreationFeedback fb = { 0 };
+    VkPipelineCreationFeedbackCreateInfo fci = { VK_STRUCTURE_TYPE_PIPELINE_CREATION_FEEDBACK_CREATE_INFO, info->pNext, &fb, 0, NULL };
+    const int pc = !cache && (cache = nvmtl_pcache_get());
+    if (pc) { pinfo = *info; pinfo.pNext = &fci; info = &pinfo; }
     NVS_TIME(NVS_VKCP);
     VkResult result = pvkCreateComputePipelines(dev, cache, count, info, allocator, &handle);
-    if (result == VK_SUCCESS) *out = handle;
+    if (result == VK_SUCCESS) { *out = handle; if (pc) nvmtl_pcache_note(&fb); }
     else if (handle) pvkDestroyPipeline(dev, handle, allocator);
     return result;
 }
@@ -699,7 +711,9 @@ static int nvmtl_vk_initialize(void)
             if (n > 0 && n <= sizeof ucd && snprintf(dir, sizeof dir, "%snvmtl-mesa", ucd) < (int)sizeof dir) {
                 mkdir(dir, 0700);
                 if (access(dir, W_OK) == 0) { setenv("MESA_SHADER_CACHE_DIR", dir, 1);
-                    nvlog("vk: %s has no writable HOME (%s) - Mesa shader disk cache at %s", getprogname(), home ?: "unset", dir); }
+                    // the ids: Mesa turns its disk cache off when the effective uid or gid differs from the real one
+                    nvlog("vk: %s has no writable HOME (%s) - Mesa shader disk cache at %s (uid %u euid %u gid %u egid %u)", getprogname(),
+                          home ?: "unset", dir, (unsigned)getuid(), (unsigned)geteuid(), (unsigned)getgid(), (unsigned)getegid()); }
                 else nvlog("vk: %s: no writable Mesa cache dir (%s) - NAK recompiles every start", getprogname(), dir);
             }
         }
@@ -1026,6 +1040,16 @@ static int nvmtl_vk_initialize(void)
             !pvkGetAccelerationStructureDeviceAddressKHR) { nvlog("vk: ray tracing entry points missing — ray tracing OFF"); g_rt = 0; }
     }
     nvlog("vk: ray tracing %s", g_rt ? "AVAILABLE (acceleration structures + ray queries on NVK's software BVH)" : "ABSENT on this NVK");
+    // W2b: the process's pipeline cache, from the file an earlier start wrote - where Mesa's own disk cache is off (an
+    // effective uid or gid unlike the real one: WindowServer), or with NVMTL_PCACHE=1
+    pvkCreatePipelineCache = (PFN_vkCreatePipelineCache)pvkGetDeviceProcAddr(g_dev, "vkCreatePipelineCache");
+    pvkGetPipelineCacheData = (PFN_vkGetPipelineCacheData)pvkGetDeviceProcAddr(g_dev, "vkGetPipelineCacheData");
+    {
+        const char *e = getenv("NVMTL_PCACHE");
+        const int on = !nvpc_disabled() && ((e && *e == '1') || getuid() != geteuid() || getgid() != getegid());
+        char ucd[PATH_MAX]; const size_t n = confstr(_CS_DARWIN_USER_CACHE_DIR, ucd, sizeof ucd);
+        nvmtl_pcache_setup(g_dev, (n > 0 && n <= sizeof ucd) ? ucd : NULL, getprogname(), NVMTL_ICD_LIB, on, (int64_t)nvs_now());
+    }
     if (g_host_import) {
         pvkGetMemoryHostPointerPropertiesEXT = (PFN_vkGetMemoryHostPointerPropertiesEXT)
             pvkGetDeviceProcAddr(g_dev, "vkGetMemoryHostPointerPropertiesEXT");
@@ -3397,6 +3421,7 @@ static int nvmtl_spirv_ssbo_table(const void *spv, size_t n)
 static _Atomic unsigned long long g_g1_refused;
 static NSData *nvmtl_address_shader_g0(const void *data, size_t len, uint32_t flags, uint32_t *info);
 static NSData *nvmtl_address_shader_g_uncached(const void *data, size_t len, uint32_t flags, uint32_t *info);
+static NSData *nvmtl_address_shader_g_disk(const void *data, size_t len, uint32_t flags, uint32_t *info);
 static NSData *nvmtl_address_shader_g(const void *data, size_t len, uint32_t flags, uint32_t *info) {
     static NSMutableDictionary *cache; static pthread_mutex_t lk = PTHREAD_MUTEX_INITIALIZER;
     NSMutableData *key = [NSMutableData dataWithBytes:&flags length:sizeof flags];
@@ -3405,16 +3430,60 @@ static NSData *nvmtl_address_shader_g(const void *data, size_t len, uint32_t fla
     NSArray *hit = cache[key];
     pthread_mutex_unlock(&lk);
     if (hit) {
+        nvs_add(NVS_LOW_MEMO, 1);
         if (info) memcpy(info, [hit[1] bytes], 4 * sizeof *info);
         return hit[0] == (id)[NSNull null] ? nil : hit[0];
     }
     uint32_t got[4] = {0};
-    NSData *d = nvmtl_address_shader_g_uncached(data, len, flags, got);
+    NSData *d = nvmtl_address_shader_g_disk(data, len, flags, got);
     if (info) memcpy(info, got, sizeof got);
     pthread_mutex_lock(&lk);
     if (!cache || cache.count >= 4096) cache = [NSMutableDictionary new];
     cache[key] = @[d ?: (id)[NSNull null], [NSData dataWithBytes:got length:sizeof got]];
     pthread_mutex_unlock(&lk);
+    return d;
+}
+// W2b: a lowering kept on disk (nvmtl_pcache.h, part 2), in the translated-shader folder under the translator's build tag
+// (the folder sweeps other builds' files and trims by age). The key is everything the output depends on: the plugin's
+// build (its passes run before and after the translator's), the flags and switches, the shader. A refused module (nil)
+// is not kept.
+static NSData *nvmtl_address_shader_g_disk(const void *data, size_t len, uint32_t flags, uint32_t *info) {
+    static int off; static char plugin[48]; static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        Dl_info di; struct stat st;
+        if (dladdr((const void *)nvmtl_address_shader_g0, &di) && di.dli_fname && stat(di.dli_fname, &st) == 0)
+            snprintf(plugin, sizeof plugin, "%lld.%lld", (long long)st.st_size, (long long)st.st_mtime);
+        off = !plugin[0] || nvpc_disabled() || getenv("NVMTL_LOWCACHE_OFF") != NULL;
+        nvlog("lowering cache: %s (plugin %s)", off ? "OFF" : "on disk", plugin[0] ? plugin : "unknown");
+    });
+    NSString *path = nil;
+    if (!off && nvmtl_xlate_ready()) {
+        const uint32_t sw[4] = { flags, (uint32_t)nvmtl_table_ubo(), (uint32_t)nvmtl_align_guard_on(), xlate_lower_ex != NULL };
+        const uint64_t n64 = len;
+        unsigned char h[CC_SHA256_DIGEST_LENGTH]; CC_SHA256_CTX c; CC_SHA256_Init(&c);
+        CC_SHA256_Update(&c, "lower1", 6); CC_SHA256_Update(&c, plugin, (CC_LONG)strlen(plugin));
+        CC_SHA256_Update(&c, sw, sizeof sw); CC_SHA256_Update(&c, &n64, sizeof n64);
+        for (size_t o = 0; o < len; o += 1u << 30) CC_SHA256_Update(&c, (const char *)data + o, (CC_LONG)MIN((size_t)1u << 30, len - o));
+        CC_SHA256_Final(h, &c);
+        path = nvmtl_spvcache_path_digest(h, @"lower");
+    }
+    const uint64_t t0 = nvs_now();
+    NSData *file = path ? [NSData dataWithContentsOfFile:path] : nil;
+    const void *spv = NULL; size_t sn = 0; uint32_t got[4];
+    if (file && nvlw_unpack(file.bytes, file.length, got, &spv, &sn) == 0) {
+        nvmtl_cache_touch(path.fileSystemRepresentation);
+        memcpy(info, got, sizeof got);
+        nvs_add(NVS_LOW_DISK, 1); nvs_add(NVS_LOW_DISK_NS, nvs_now() - t0);
+        return [NSData dataWithBytes:spv length:sn];
+    }
+    const uint64_t t1 = nvs_now();
+    NSData *d = nvmtl_address_shader_g_uncached(data, len, flags, info);
+    nvs_add(NVS_LOW_MISS, 1); nvs_add(NVS_LOW_MISS_NS, nvs_now() - t1);
+    if (d && path) {
+        NSMutableData *f = [NSMutableData dataWithLength:nvlw_size(d.length)];
+        nvlw_pack(f.mutableBytes, info, d.bytes, d.length);
+        [f writeToFile:path atomically:YES];
+    }
     return d;
 }
 static NSData *nvmtl_address_shader_g_uncached(const void *data, size_t len, uint32_t flags, uint32_t *info) {
@@ -5722,6 +5791,7 @@ int nvmtl_vk_submit_wait_at(nvk_cmdbuf *c, const char *who)
 int nvmtl_vk_submit_begin_at(nvk_cmdbuf *c, nvmtl_inflight *f, const char *who)
 {
     nvmtl_stats_tick();
+    nvmtl_pcache_tick((int64_t)nvs_now());
     nvmtl_subwho_note(who, 0);
     memset(f, 0, sizeof *f); f->c = c;
     uint64_t *const pt = f->pt;
