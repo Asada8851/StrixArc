@@ -13,6 +13,9 @@
 # from WindowServer's plugin log (an instrumented NVMTLDriver writes them; scenarios carry their clock time to match).
 # Run: bash gpu/ws_perf.sh (go.sh does)  ->  logs on the USB stick (nullarc_logs/<time>-wsperf)
 #      bash gpu/ws_perf.sh auto   only the automatic part
+#      bash gpu/ws_perf.sh quick  ~2 min: no wait after boot, idle / fpsanim / Mission Control, then one 30 s phase of
+#                                 yours (drag windows, open what stutters) - the caches persist now (W2b), so the
+#                                 10-minute wait is no longer needed for a fair number
 set -u
 [ "$(id -u)" != 0 ] || { echo "run it without sudo (it asks for the password itself, for sample)"; exit 1; }
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -88,7 +91,8 @@ BOOTS=$(sysctl -n kern.boottime 2>/dev/null | sed -n 's/^{ sec = \([0-9]*\),.*/\
 [ -n "$BOOTS" ] && UPMIN=$(( ( $(date +%s) - BOOTS ) / 60 ))
 # fewer than 10 min since boot: WindowServer's shader caches are cold and first-use compiles mix in. With a terminal,
 # wait for the 10 min (the Mac can be used meanwhile), Enter starts at once
-if [ "$UPMIN" -lt 10 ] && [ -n "${BOOTS:-}" ] && { : > /dev/tty; } 2>/dev/null && [ "${1:-}" != auto ]; then
+MODE=${1:-full}
+if [ "$UPMIN" -lt 10 ] && [ -n "${BOOTS:-}" ] && { : > /dev/tty; } 2>/dev/null && [ "$MODE" = full ]; then
     say "   the Mac booted $UPMIN min ago: waiting until 10 min after boot (use it as usual meanwhile; Enter starts now)"
     while :; do
         left=$(( BOOTS + 600 - $(date +%s) )); [ $left -le 0 ] && break
@@ -98,21 +102,21 @@ if [ "$UPMIN" -lt 10 ] && [ -n "${BOOTS:-}" ] && { : > /dev/tty; } 2>/dev/null &
     printf '\n' > /dev/tty
 fi
 UPMIN=999; [ -n "${BOOTS:-}" ] && UPMIN=$(( ( $(date +%s) - BOOTS ) / 60 ))
-[ "$UPMIN" -lt 10 ] && say "!! measured $UPMIN min after boot: cold shader caches mix in"
-say "== automatic part: hands off the mouse and keyboard (~2.5 min)"
+[ "$UPMIN" -lt 10 ] && [ "$MODE" != quick ] && say "!! measured $UPMIN min after boot: cold shader caches mix in"
+say "== automatic part: hands off the mouse and keyboard ($([ "$MODE" = quick ] && echo '~30 s' || echo '~2.5 min'))"
 measure idle 8 0 ""
 [ -x "$ANIM" ] && measure fpsanim 8 1 "'$ANIM' 10"
 # Mission Control and Launchpad toggle when opened again (as their keys do); each cycle in, wait, out, wait
 measure missioncontrol 12 1 "for i in 1 2 3; do open -a 'Mission Control'; sleep 2; open -a 'Mission Control'; sleep 1.8; done"
-measure launchpad 12 1 "for i in 1 2 3; do open -a Launchpad; sleep 2; open -a Launchpad; sleep 1.8; done"
-if [ -x /usr/local/bin/vplay ]; then
+[ "$MODE" != quick ] && measure launchpad 12 1 "for i in 1 2 3; do open -a Launchpad; sleep 2; open -a Launchpad; sleep 1.8; done"
+if [ -x /usr/local/bin/vplay ] && [ "$MODE" != quick ]; then
     [ -f "$VID/h264_1080_aac.mp4" ] && measure vplay-1080p 10 0 "/usr/local/bin/vplay '$VID/h264_1080_aac.mp4' -autoexit -t 9 -x 1600"
     [ -f "$VID/hevc_2160.mp4" ] && measure vplay-4k 10 1 "/usr/local/bin/vplay '$VID/hevc_2160.mp4' -autoexit -t 9 -x 1600"
 else say "   (no /usr/local/bin/vplay: the video scenarios are skipped)"; fi
 
-if [ "${1:-}" != auto ] && ! { : > /dev/tty; } 2>/dev/null; then
+if [ "$MODE" != auto ] && ! { : > /dev/tty; } 2>/dev/null; then
     say "== your part skipped: no terminal to read Enter from (run it from Terminal: bash gpu/ws_perf.sh)"
-elif [ "${1:-}" != auto ]; then
+elif [ "$MODE" != auto ]; then
     say "== your part: three phases of 30 s, each started with Enter (a sound at the start and at the end)"
     phase() {   # phase <tag> <instruction>
         echo; echo ">> $2"; printf '   press Enter when ready... ' > /dev/tty; read -r _ < /dev/tty
@@ -120,17 +124,34 @@ elif [ "${1:-}" != auto ]; then
         measure "$1" 30 2 ""
         beep Hero; say "   (phase over)"
     }
-    phase drag-windows "Drag windows around: big ones, several, fast and slow, across the whole screen"
-    phase launchpad-folders "Launchpad: open and close folders, swipe between pages; Mission Control in and out; switch Spaces"
-    phase free "Whatever feels slow to you: scroll in Safari or Finder, resize windows, minimize them to the Dock..."
+    if [ "$MODE" = quick ]; then
+        phase drag-windows "Drag windows around (big ones, fast and slow), then open whatever stutters for you"
+    else
+        phase drag-windows "Drag windows around: big ones, several, fast and slow, across the whole screen"
+        phase launchpad-folders "Launchpad: open and close folders, swipe between pages; Mission Control in and out; switch Spaces"
+        phase free "Whatever feels slow to you: scroll in Safari or Finder, resize windows, minimize them to the Dock..."
+    fi
 fi
 say "== the plugin in WindowServer, every 10 s (instrumented NVMTLDriver; none: an earlier plugin)"
 if [ -f "$PLOG" ]; then
     tail -c +$(( PLOG0 + 1 )) "$PLOG" 2>/dev/null | grep -E 'stats10|import refused' > "$T/plugin-stats.log"
-    sed 's/^pid [0-9]* NVMTL: /   /' "$T/plugin-stats.log" | cut -c1-400 | tee -a "$LOG"
+    sed 's/^pid [0-9]* NVMTL: /   /' "$T/plugin-stats.log" | cut -c1-900 | tee -a "$LOG"
     [ -s "$T/plugin-stats.log" ] || say "   (no stats10 lines in $PLOG)"
 else say "   (no $PLOG)"; fi
 say "== read-only host imports so far (PhxBringup 45+): $(sysctl -n debug.phxhost_ro_imports 2>/dev/null || echo '?')"
+# W2b: does WindowServer's Mesa shader disk cache fill, and does it outlive a boot? The plugin's line at start names the
+# directory and the ids (Mesa leaves the cache off when the effective ids differ from the real ones)
+MC=$(grep -a "^pid ${WS:-x} NVMTL: vk: WindowServer has no writable HOME" "$PLOG" 2>/dev/null | tail -1 | sed -n 's/.*Mesa shader disk cache at //p')
+if [ -n "$MC" ]; then
+    MD=${MC%% (uid *}; UPNOW=999999; [ -n "${BOOTS:-}" ] && UPNOW=$(( ( $(date +%s) - BOOTS ) / 60 + 1 ))
+    say "== WindowServer's Mesa shader cache: $MC"
+    say "   $(sudo find "$MD" -type f 2>/dev/null | wc -l | tr -d ' ') files, $(sudo du -sk "$MD" 2>/dev/null | cut -f1) KB, of them written since boot: $(sudo find "$MD" -type f -mmin -$UPNOW 2>/dev/null | wc -l | tr -d ' '); in it: $(sudo ls "$MD" 2>/dev/null | head -5 | tr '\n' ' ')"
+else say "== WindowServer's Mesa shader cache: no line from the plugin for pid ${WS:-?} in $PLOG"; fi
+# W2b: the plugin's own caches in WindowServer - what its start loaded, and what is on disk now
+say "== WindowServer's pipeline and lowering caches (W2b)"
+grep -a "^pid ${WS:-x} NVMTL: \(pcache\|lowering cache\):" "$PLOG" 2>/dev/null | sed 's/^pid [0-9]* NVMTL: /   /' | tail -6 | tee -a "$LOG"
+PCF=$(grep -a "^pid ${WS:-x} NVMTL: pcache: ON - " "$PLOG" 2>/dev/null | tail -1 | sed -n 's/.*pcache: ON - \(.*\), [0-9]* KB loaded.*/\1/p')
+[ -n "$PCF" ] && say "   the file now: $(sudo stat -f '%z bytes, written %Sm' "$PCF" 2>/dev/null || echo 'not written yet')"
 say "== summary (fps, WindowServer CPU %, display pipe ms per frame, gaps 1/2/3/4+)"
 column -t "$T/summary.log" 2>/dev/null | sed 's/^/   /' | tee -a "$LOG" || cat "$T/summary.log" | tee -a "$LOG"
 pgrep -x WindowServer >/dev/null && say "WindowServer still runs" || say "WindowServer GONE"
