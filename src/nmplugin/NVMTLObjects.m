@@ -5750,6 +5750,7 @@ static void nvmtl_buffer_sync_in(NVMTLBuffer *b)
 {
     if (!b || !b->_hostPtr || !b->_b.map || !b->_hostLen) return;
     const uint64_t t0 = nvmtl_perf_now();
+    nvs_add(NVS_SYNCIN, 1); nvs_add(NVS_SYNCIN_B, b->_hostLen);
     memcpy(b->_b.map, b->_hostPtr, b->_hostLen);
     nvmtl_perf_note(NVP_SYNCIN, t0, b->_hostLen);
 }
@@ -5763,6 +5764,7 @@ static void nvmtl_buffer_sync_out(NVMTLBuffer *b)
     }
     if (!b || !b->_hostPtr || !b->_b.map || !b->_hostLen) return;
     const uint64_t t0 = nvmtl_perf_now();
+    nvs_add(NVS_SYNCOUT, 1); nvs_add(NVS_SYNCOUT_B, b->_hostLen);
     memcpy(b->_hostPtr, b->_b.map, b->_hostLen);
     nvmtl_perf_note(NVP_SYNCOUT, t0, b->_hostLen);
 }

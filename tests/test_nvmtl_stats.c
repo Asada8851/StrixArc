@@ -1,0 +1,64 @@
+/* test_nvmtl_stats: the plugin's W0b counters (src/nmplugin/nvmtl_stats.h) on Linux, with a clock the test moves and
+ * the plugin's log captured: no line before 10 s, one line per 10 s with the counts since the line before (not since
+ * start), scopes counting once with their time, refusals counted always and described at most 32 times, nothing
+ * written in a process that is neither WindowServer nor NVMTL_STATS=1. */
+#define _GNU_SOURCE
+#include <assert.h>
+#include <pthread.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <syslog.h>
+#include <time.h>
+#include <unistd.h>
+#include "mach/mach_vm.h"
+#define CLOCK_UPTIME_RAW 0
+static uint64_t g_clock;
+static uint64_t clock_gettime_nsec_np(int c) { (void)c; return g_clock; }
+static const char *g_prog = "WindowServer";
+static const char *getprogname(void) { return g_prog; }
+static char g_log[1 << 16];
+static const char *nvmtl_log_path(void) { return "/dev/null"; }
+mach_port_t mach_task_self(void) { return 1; }
+kern_return_t mach_vm_region(mach_port_t t, mach_vm_address_t *a, mach_vm_size_t *s, int f, vm_region_info_t i,
+                             mach_msg_type_number_t *n, mach_port_t *o) {
+    (void)t; (void)n; (void)o; *s = 8192;
+    if (f == VM_REGION_BASIC_INFO_64) { vm_region_basic_info_data_64_t *b = (void *)i; memset(b, 0, sizeof *b);
+        b->protection = VM_PROT_READ; b->max_protection = VM_PROT_READ; b->shared = 1; }
+    else { vm_region_extended_info_data_t *e = (void *)i; memset(e, 0, sizeof *e); e->user_tag = 1; e->share_mode = 2; }
+    (void)a; return 0;
+}
+/* syslog is where nvs_emit's lines go first: capture them */
+#define syslog(p, ...) do { char x_[1000]; snprintf(x_, sizeof x_, __VA_ARGS__); strncat(g_log, x_, sizeof g_log - strlen(g_log) - 2); strcat(g_log, "\n"); } while (0)
+#define NVMTL_RELEASE 0
+#include "../src/nmplugin/nvmtl_stats.h"
+static int count(const char *needle) { int n = 0; for (const char *p = g_log; (p = strstr(p, needle)); p++) n++; return n; }
+static void scoped(int k, uint64_t ns) { NVS_TIME(k); g_clock += ns; }
+int main(void) {
+    const uint64_t S = 1000000000ull;
+    g_clock = 100 * S;
+    nvmtl_stats_tick();                                   /* the first call only takes the baseline */
+    assert(count("stats10") == 0);
+    nvs_add(NVS_SYNCIN, 3); nvs_add(NVS_SYNCIN_B, 3 * 20480);
+    scoped(NVS_RPIPE, 7000000);                           /* one render pipeline, 7 ms */
+    g_clock += 5 * S; nvmtl_stats_tick();
+    assert(count("stats10") == 0);                        /* not before 10 s */
+    g_clock += 6 * S; nvmtl_stats_tick();
+    assert(count("stats10") == 1);
+    assert(strstr(g_log, "syncin 3 60KB") && strstr(g_log, "pipelines render 1 7ms") && strstr(g_log, "submits 2"));   /* the two after the baseline */
+    nvs_add(NVS_SYNCIN, 2); nvs_add(NVS_SYNCIN_B, 2048);
+    g_clock += 10 * S; nvmtl_stats_tick();
+    assert(count("stats10") == 2);
+    assert(strstr(g_log, "syncin 2 2KB"));                /* since the line before, not since start */
+    for (int i = 0; i < 40; i++) nvmtl_stats_refused((void *)0x10456a000, 20480, "vkAllocateMemory");
+    assert(count("import refused (vkAllocateMemory)") == 32);
+    assert(strstr(g_log, "prot r-- max r-- shared 1") && strstr(g_log, "tag 1 share_mode 2"));
+    assert(atomic_load(&g_nvs[NVS_IMPORT_NO]) == 40 && atomic_load(&g_nvs[NVS_IMPORT_NO_B]) == 40ull * 20480);
+    /* another process without NVMTL_STATS: counts, writes nothing */
+    g_log[0] = 0; g_prog = "Finder"; g_nvs_on = -1; unsetenv("NVMTL_STATS");
+    g_clock += 20 * S; nvmtl_stats_tick(); nvmtl_stats_refused((void *)0x1000, 4096, "x");
+    assert(count("stats10") == 0 && count("import refused") == 0);
+    printf("test_nvmtl_stats: all passed\n");
+    return 0;
+}

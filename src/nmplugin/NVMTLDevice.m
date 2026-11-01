@@ -111,6 +111,9 @@ void nvlog(const char *fmt, ...) {
 #endif
 }
 
+// W0b: where the plugin's time goes (stats10 lines in WindowServer); counters only
+#include "nvmtl_stats.h"
+
 #define NVMTL_OOM_STREAK      32
 #define NVMTL_OOM_COOLDOWN_NS (250ull * 1000ull * 1000ull)
 static _Atomic uint64_t g_oom_streak, g_oom_until;
@@ -1521,6 +1524,7 @@ MTLRenderPipelineDescriptor *nvmtl_gl_rewrite_descriptor(MTLRenderPipelineDescri
 NSData *nvmtl_translate_samplers(NVMTLFunction *fn, NSDictionary *states, uint32_t a8, NSString **err);
 void nvmtl_gl_tag_reflection(id refl, MTLRenderPipelineDescriptor *d);
 - (id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)d error:(NSError **)err {
+    NVS_TIME(NVS_RPIPE);
     if (err) *err = nil;
     // Work on a copy: some descriptor getters (vertexLinkedFunctions, ...) create their object on first read, and the
     // caller's descriptor then no longer equals a fresh one. Apple's GL keys its built-in (blit) pipelines by the
@@ -1916,6 +1920,7 @@ static void nvmtl_log_compute_descriptor(MTLComputePipelineDescriptor *d) {
     return s; }
 
 - (id<MTLComputePipelineState>)newComputePipelineStateWithFunction:(id<MTLFunction>)fn error:(NSError **)err {
+    NVS_TIME(NVS_CPIPE);
     if (err) *err = nil;
     if (nvmtl_vk_init()) return nvmtl_fail(err, @"newComputePipelineState: Vulkan is not up in this process");
     if (fn && ![(id)fn isKindOfClass:[NVMTLFunction class]])

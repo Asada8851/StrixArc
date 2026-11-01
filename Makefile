@@ -11,6 +11,7 @@ TESTS = $(TEST_BIN_DIR)/test_rdna3_discovery_uma \
         $(TEST_BIN_DIR)/test_r3n_abi \
         $(TEST_BIN_DIR)/test_rdna3_chip \
         $(TEST_BIN_DIR)/test_vcn \
+        $(TEST_BIN_DIR)/test_nvmtl_stats \
         $(TEST_BIN_DIR)/fwplan
 
 .PHONY: all test clean kext fixtures bench
@@ -38,6 +39,9 @@ $(TEST_BIN_DIR)/test_rdna3_chip: tests/test_rdna3_chip.cpp src/amd/rdna3_chip.h 
 
 $(TEST_BIN_DIR)/test_vcn: tests/test_vcn.c src/amd/vcn_v4_0_5.h src/amd/vcn_regs_strix.h src/phxbringup/PhxNativeABI.h | $(TEST_BIN_DIR)
 	$(CC) -std=c11 -Wall -Wextra -Werror -Isrc/amd -Isrc/phxbringup tests/test_vcn.c -o $@
+
+$(TEST_BIN_DIR)/test_nvmtl_stats: tests/test_nvmtl_stats.c src/nmplugin/nvmtl_stats.h tests/fake_mach/mach/mach_vm.h | $(TEST_BIN_DIR)
+	$(CC) -std=gnu11 -Wall -Wextra -Werror -Wno-unused-function -Itests/fake_mach tests/test_nvmtl_stats.c -lpthread -o $@
 
 # fwplan is a tool, not a test: built here so CI compiles it; `test` runs it on the Strix Point fixtures
 $(TEST_BIN_DIR)/fwplan: tools/fwplan/fwplan.cpp src/amd/rdna3_ucode_extract.cpp | $(TEST_BIN_DIR)
