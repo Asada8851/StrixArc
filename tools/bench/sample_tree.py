@@ -15,7 +15,7 @@ import subprocess
 import sys
 from collections import Counter, defaultdict
 
-IDLE = ('__psynch_cvwait', 'semaphore_wait_trap', '__workq_kernreturn', '__semwait_signal', 'start_wqthread',
+IDLE = ('__psynch_cvwait', 'semaphore_wait_trap', 'semaphore_timedwait_trap', '__workq_kernreturn', '__semwait_signal', 'start_wqthread',
         '__select', 'kevent', '__psynch_mutexwait', 'thread_start')
 LINE = re.compile(r'^(?P<indent>[ +!:|]*?)(?P<count>\d+) (?P<rest>.*)$')
 FRAME = re.compile(r'^(?P<sym>.*?)\s+\(in (?P<img>[^)]+)\)(?:\s+(?:\+ \d+|load address 0x[0-9a-f]+ \+ (?P<off>0x[0-9a-f]+)))?')
@@ -106,6 +106,9 @@ def main():
         if any(sym.startswith(x) for x in IDLE):
             idle[leaf] += own; continue
         ours = [fr for _, fr in reversed(stack[:-1]) if fr and not system(fr[1])][:chain]
+        # a Mach receive with none of our code above it is a run loop or a server thread waiting for a message
+        if sym.startswith('mach_msg2_trap') and (not ours or ours[0][1].startswith(('CoreDisplay', 'WindowServer'))):
+            idle[leaf] += own; continue
         caller = ' <- '.join(name(*fr) for fr in ours) if ours and system(img) else ''
         selfc[(leaf, caller)] += own
         per_thread[thr] += own
