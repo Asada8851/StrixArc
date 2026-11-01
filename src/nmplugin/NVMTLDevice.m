@@ -982,49 +982,9 @@ static int nvmtl_surface_image_create(NVMTLTexture *t, IOSurfaceRef surf, NSUInt
     return nvmtl_vk_image_create_typed(w, h, vkf, bpp, a8, 1, stex, 2u, 1u, &t->_i);
 }
 
-static char nvmtl_surface_cache_key, nvmtl_surface_keep_key;
-// A surface's backing (a private image, or the surface's own pages imported for the GPU) lives as long as the application
-// keeps the surface, not just as long as one of its wrappers: CoreImage makes a new MTLTexture for every pass over a
-// pooled IOSurface and lets the previous one go first, and with only the weak cache entry the next pass would get a fresh
-// image uploaded from the surface's memory rather than the image the previous pass wrote. CoreAnimation's flatten cache
-// does the same every frame, and each new wrapper imported 0.5-4 MB again (wired, GPU-mapped, unmapped, freed: ~2.5 per
-// frame, a sixth of WindowServer's frame time, 2026-10-21). The backing holds the surface, so its ID cannot be reused
-// while the entry stands; entries whose surface only the backing still holds are dropped at the next insert.
-// Called under @synchronized(device).
-// "Only the backing holds it" counts the backings: a multi-plane surface has one entry per plane, each retaining the
-// surface, so with `<= 1` a video frame's surface (2 planes) was never dropped - every decoder pool's surfaces and their
-// private images stayed in WindowServer for good (1.1 GB after six clips, then no GPU memory left: 2026-10-27).
-static void nvmtl_surface_keep(id dev, NSArray *key, NVMTLTexture *t) {
-    NSMutableDictionary *keep = objc_getAssociatedObject(dev, &nvmtl_surface_keep_key);
-    if (!keep) { keep = [NSMutableDictionary new]; objc_setAssociatedObject(dev, &nvmtl_surface_keep_key, keep, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
-    CFMutableDictionaryRef held = CFDictionaryCreateMutable(NULL, 0, NULL, NULL);   // surface -> entries retaining it
-    for (NSArray *k in keep) {
-        NVMTLTexture *b = keep[k];
-        if (b->_surf && b->_surfOwned) CFDictionarySetValue(held, b->_surf, (const void *)((uintptr_t)CFDictionaryGetValue(held, b->_surf) + 1));
-    }
-    unsigned dropped = 0;
-    for (NSArray *k in keep.allKeys) {
-        NVMTLTexture *b = keep[k];
-        const CFIndex mine = b->_surf ? (CFIndex)(uintptr_t)CFDictionaryGetValue(held, b->_surf) : 0;
-        if (!b->_surf || CFGetRetainCount(b->_surf) <= (mine > 1 ? mine : 1)) { [keep removeObjectForKey:k]; dropped++; }
-    }
-    CFRelease(held);
-    keep[key] = t;
-    // logged when it moved: 32 entries or 64 MB of private images since the last line (and the first 16, every 1000th)
-    static unsigned long long inserts, droppedAll, lastPriv; static unsigned said; static unsigned long lastN;
-    droppedAll += dropped; inserts++;
-    unsigned long long priv = 0; unsigned host = 0;
-    for (NSArray *k in keep) { NVMTLTexture *b = keep[k];
-        if (b->_hostOn) host++; else priv += (unsigned long long)b->_i.w * b->_i.h * (b->_i.bpp ? b->_i.bpp : 4); }
-    const unsigned long n = (unsigned long)keep.count;
-    if (said < 16 || inserts % 1000 == 0 || (n > lastN ? n - lastN : lastN - n) >= 32
-        || (priv > lastPriv ? priv - lastPriv : lastPriv - priv) >= (64ull << 20)) {
-        said++; lastN = n; lastPriv = priv;
-        nvlog("surface keep: %lu entries (%u on their surface's pages, private images %llu MB), %u dropped now, %llu inserts, %llu dropped in all",
-              n, host, priv >> 20, dropped, inserts, droppedAll);
-    }
-}
+#include "nvmtl_surface_keep.h"
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)d iosurface:(IOSurfaceRef)surf plane:(NSUInteger)plane {
+    NVS_TIME(NVS_STEX);
     @synchronized(self) {
         NSMapTable *cache = objc_getAssociatedObject(self, &nvmtl_surface_cache_key);
         if (!cache) { cache = [NSMapTable strongToWeakObjectsMapTable];
@@ -1044,7 +1004,7 @@ static void nvmtl_surface_keep(id dev, NSArray *key, NVMTLTexture *t) {
     uint32_t vkf = 0, bpp = 0; int a8 = 0;
     if (nvmtl_pixfmt(d.pixelFormat, &vkf, &bpp, &a8)) return nil;
     int wantStex = (d.usage & MTLTextureUsageShaderWrite) != 0;
-    NSArray *key = surf ? @[@(IOSurfaceGetID(surf)), @(plane), @(w), @(h), @(d.pixelFormat), @(t->_ropt), @(t->_fbo)] : nil;
+    NSData *key = surf ? nvmtl_surface_key(surf, plane, w, h, d.pixelFormat, t->_ropt, t->_fbo) : nil;
     NVMTLTexture *backing = key ? [cache objectForKey:key] : nil;
     // Failed BAR imports use a private image. Repeated wrappers of the same
     // surface must share that image, just as successful family imports do,

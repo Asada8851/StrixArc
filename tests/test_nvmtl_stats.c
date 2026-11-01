@@ -1,7 +1,8 @@
 /* test_nvmtl_stats: the plugin's W0b counters (src/nmplugin/nvmtl_stats.h) on Linux, with a clock the test moves and
  * the plugin's log captured: no line before 10 s, one line per 10 s with the counts since the line before (not since
  * start), scopes counting once with their time, refusals counted always and described at most 32 times, nothing
- * written in a process that is neither WindowServer nor NVMTL_STATS=1. */
+ * written in a process that is neither WindowServer nor NVMTL_STATS=1; the surface-wrapper counters and the keep
+ * table's entry count at the end of the line. */
 #define _GNU_SOURCE
 #include <assert.h>
 #include <pthread.h>
@@ -51,6 +52,10 @@ int main(void) {
     g_clock += 10 * S; nvmtl_stats_tick();
     assert(count("stats10") == 2);
     assert(strstr(g_log, "syncin 2 2KB"));                /* since the line before, not since start */
+    scoped(NVS_STEX, 3000000); scoped(NVS_SKEEP, 1000000); atomic_store(&g_surface_keep_n, 412);
+    g_clock += 10 * S; nvmtl_stats_tick();
+    assert(count("stats10") == 3);
+    assert(strstr(g_log, "surface textures 1 3ms (keep 1 1ms, 412 entries)\n"));   /* the whole line, not cut short */
     for (int i = 0; i < 40; i++) nvmtl_stats_refused((void *)0x10456a000, 20480, "vkAllocateMemory");
     assert(count("import refused (vkAllocateMemory)") == 32);
     assert(strstr(g_log, "prot r-- max r-- shared 1") && strstr(g_log, "tag 1 share_mode 2"));

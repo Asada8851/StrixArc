@@ -1219,7 +1219,9 @@ static id nvmtl_surface_sync(NVMTLTexture *t) {
         id monitor = objc_getAssociatedObject(t, &key);
         if (!monitor) {
             if (!monitors) monitors = [NSMapTable strongToWeakObjectsMapTable];
-            NSArray *surface = @[@(IOSurfaceGetID(t->_surf)), @(t->_plane)];
+            // bytes, not an NSArray: an array hashes to its count, so every plane's key collided (nvmtl_surface_keep.h)
+            const uint64_t idPlane[2] = { IOSurfaceGetID(t->_surf), t->_plane };
+            NSData *surface = [NSData dataWithBytes:idPlane length:sizeof idPlane];
             monitor = [monitors objectForKey:surface];
             if (!monitor) { monitor = [NSObject new]; [monitors setObject:monitor forKey:surface]; }
             objc_setAssociatedObject(t, &key, monitor, OBJC_ASSOCIATION_RETAIN_NONATOMIC);

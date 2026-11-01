@@ -39,6 +39,15 @@ else say "PhxAccel is this folder's build"; fi
 if [ -f "$HERE/metal/NVMTLDriver" ] && [ -f "$HERE/update_plugin.sh" ]; then
     PSUM=$(shasum "$HERE/metal/NVMTLDriver" | cut -d' ' -f1)
     if [ "$(cat $G/.plugin-installed 2>/dev/null)" != "$PSUM" ]; then
+        # its self-test first (gpu/surfkeep_test: the wrapper tables against this Mac's Foundation); the output goes to the stick
+        if [ -f "$HERE/gpu/surfkeep_test" ]; then   # run from a copy: the stick's file system may not keep the x bit
+            ST=/tmp/surfkeep_test.txt; cp "$HERE/gpu/surfkeep_test" /tmp/surfkeep_test && chmod +x /tmp/surfkeep_test
+            xattr -d com.apple.quarantine /tmp/surfkeep_test 2>/dev/null; /tmp/surfkeep_test > $ST 2>&1; rc=$?
+            mkdir -p "$HERE/../nullarc_logs" 2>/dev/null && cp $ST "$HERE/../nullarc_logs/$(date '+%Y%m%d-%H%M%S')-surfkeep_test.txt" 2>/dev/null
+            grep -E '^FAIL|^   [0-9]+ inserts' $ST
+            [ $rc = 0 ] || { say "STOP: the plugin's self-test failed (above; saved on the stick): the installed plugin stays"; exit 1; }
+            say "plugin self-test passed"
+        fi
         say "Metal plugin: installing this folder's build"
         sudo bash "$HERE/update_plugin.sh" | tail -2
         if [ "${PIPESTATUS[0]}" = 0 ] && echo "$PSUM" | sudo tee $G/.plugin-installed >/dev/null; then need_reboot "Metal plugin updated (WindowServer loads it at boot)"
