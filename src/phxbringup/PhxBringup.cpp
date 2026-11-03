@@ -49,7 +49,7 @@ static void phxRunAtexit() {
 __attribute__((used, section("__DATA,__mod_term_func,mod_term_funcs"))) static void (*const gPhxTerm)() = phxRunAtexit;
 }
 
-#define PHX_KEXT_BUILD 45u
+#define PHX_KEXT_BUILD 48u
 
 // debug.phxbos_flush: how a client's BOs are made coherent around each submission and each completed wait.
 // 2 = clflush every line (the bring-up way), 1 = clflushopt (the same lines, pipelined), 0 = none (the GPU maps system
@@ -101,6 +101,10 @@ SYSCTL_QUAD(_debug, OID_AUTO, phxscanout_us_sum, CTLFLAG_RD | CTLFLAG_LOCKED, &g
 static int phxdmcub_sysctl SYSCTL_HANDLER_ARGS;
 SYSCTL_PROC(_debug, OID_AUTO, phxdmcub, CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, phxdmcub_sysctl, "S",
             "DMCUB snapshot: 'DMCB', DMU registers 0x3580..0x36ff, 1 MiB of its carve-out windows");
+// debug.phxvm_fault (read, text): the GC hub's sticky protection-fault status and the faulting page (build 48, K1)
+static int phxvm_fault_sysctl SYSCTL_HANDLER_ARGS;
+SYSCTL_PROC(_debug, OID_AUTO, phxvm_fault, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, phxvm_fault_sysctl, "A",
+            "GC hub protection faults: status, faulting page, the default page they go to (0: none since boot)");
 SYSCTL_QUAD(_debug, OID_AUTO, phxscanout_moving, CTLFLAG_RD | CTLFLAG_LOCKED, &gScanoutMoving,
             "frames dropped because the source still changed after the copy (the GPU still drawing it)");
 SYSCTL_QUAD(_debug, OID_AUTO, phxscanout_gpuwait_us, CTLFLAG_RD | CTLFLAG_LOCKED, &gScanoutGpuWaitUs,
@@ -211,6 +215,7 @@ public:
     // 1 passed, 2 wrong data, 3 timed out (GPU copies off until reboot), 4 could not be set up.
     int scanoutSelftest();
     int dmcubDump(struct sysctl_req *req);
+    int vmFaultReport(struct sysctl_req *req);
     IOReturn callPlatformFunction(const OSSymbol *functionName, bool waitForFunction, void *param1, void *param2,
                                   void *param3, void *param4) override;
 
@@ -236,6 +241,8 @@ private:
     IOMemoryMap *fbAper{nullptr};
     IOMemoryMap *doorbellMap{nullptr}; // BAR2: doorbell aperture (2 MiB)
     IOBufferMemoryDescriptor *sysBuf{nullptr}; // debug: physically contiguous system memory for GPU VM experiments
+    IOBufferMemoryDescriptor *faultPage{nullptr};   // K1: where the GC hub sends faulting accesses (ensureFaultPage)
+    void ensureFaultPage();
     uint64_t fbAperPhys{0}, fbAperLen{0};
     // MMIO dword to write 0 to for an HDP flush (0 if the NBIO remap register was implausible).
     uint32_t hdpFlushDword{0};
@@ -538,6 +545,7 @@ void PhxBringup::stop(IOService *provider) {
         sysctl_unregister_oid(&sysctl__debug_phxvcn_ack_miss);
         sysctl_unregister_oid(&sysctl__debug_phxvcn_jobs);
         sysctl_unregister_oid(&sysctl__debug_phxhost_ro_imports);
+        sysctl_unregister_oid(&sysctl__debug_phxvm_fault);
         sysctl_unregister_oid(&sysctl__debug_phxscanout_verify);
         sysctl_unregister_oid(&sysctl__debug_phxscanout_state);
         sysctl_unregister_oid(&sysctl__debug_phxscanout_copies);
@@ -567,6 +575,7 @@ void PhxBringup::stop(IOService *provider) {
         sysBuf->release();
         sysBuf = nullptr;
     }
+    OSSafeReleaseNULL(faultPage);   // the hub keeps the address: harmless while no context runs
     OSSafeReleaseNULL(carveMap);
     if (carveLock) {
         IOLockFree(carveLock);
@@ -777,6 +786,49 @@ uint64_t *PhxBringup::ptTable(const VmCtx &c, uint64_t phys) const {
     return nullptr;
 }
 
+// K1 (build 48): the GC hub's protection-fault default page. Every client context runs with the *_FAULT_ENABLE_DEFAULT
+// bits (CNTL 0x01fffe07): an access that faults - a write to a read-only host import (build 45+), a read of an unmapped
+// VA - goes to GCVM_L2_PROTECTION_FAULT_DEFAULT_ADDR instead. Nothing ever set that address on the GC hub (only on
+// MMHUB, for VCN), so those accesses went wherever the firmware had left it, likely physical page 0. A zeroed page of
+// our own takes them now; debug.phxvm_fault tells whether any happened.
+void PhxBringup::ensureFaultPage() {
+    if (faultPage || !mmio)
+        return;
+    IOBufferMemoryDescriptor *b = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
+        kernel_task, kIODirectionInOut | kIOMemoryPhysicallyContiguous, 4096, kPtAddrMask);
+    if (!b) {
+        IOLog("PhxBringup: no page for the GC hub's protection faults\n");
+        return;
+    }
+    uint8_t *p = static_cast<uint8_t *>(b->getBytesNoCopy());
+    bzero(p, 4096);
+    for (uint32_t o = 0; o < 4096; o += 64)
+        flushLine(p + o);
+    const uint64_t pa = b->getPhysicalAddress();
+    const rdna3_gcvm_regs &g = chip->gcvm;
+    const uint32_t was = rreg(g.l2_prot_fault_default_lo);
+    wreg(g.l2_prot_fault_default_lo, static_cast<uint32_t>(pa >> 12));
+    wreg(g.l2_prot_fault_default_hi, static_cast<uint32_t>(pa >> 44));
+    faultPage = b;
+    IOLog("PhxBringup: GC hub protection faults go to page 0x%llx (was page 0x%x)\n", pa, was);
+}
+int PhxBringup::vmFaultReport(struct sysctl_req *req) {
+    char t[160];
+    if (!mmio)
+        snprintf(t, sizeof t, "not mapped");
+    else {
+        const rdna3_gcvm_regs &g = chip->gcvm;
+        const uint32_t st = rreg(g.l2_prot_fault_status);
+        const uint64_t page = (static_cast<uint64_t>(rreg(g.l2_prot_fault_addr_hi)) << 32) | rreg(g.l2_prot_fault_addr_lo);
+        snprintf(t, sizeof t, "status 0x%08x page 0x%llx (va 0x%llx) default page 0x%llx", st, page, page << 12,
+                 faultPage ? faultPage->getPhysicalAddress() : 0ull);
+    }
+    return SYSCTL_OUT(req, t, strlen(t) + 1);
+}
+static int phxvm_fault_sysctl SYSCTL_HANDLER_ARGS {
+    return gBringup ? gBringup->vmFaultReport(req) : ENODEV;
+}
+
 // The physical address of table i, allocating (zeroed, flushed) the chunk it lives in; 0 when that fails.
 uint64_t PhxBringup::ptTablePhys(VmCtx &c, uint32_t i) {
     const uint32_t k = i / kPtChunkPages;
@@ -928,6 +980,7 @@ uint32_t PhxBringup::vmBind(uint32_t handle) {
     h.lastUse = now;
     const uint32_t vmid = kFirstUserVmid + static_cast<uint32_t>(pick);
     c.hw = vmid;
+    ensureFaultPage();
     const rdna3_gcvm_regs &g = chip->gcvm;
     wreg(g.ctx0_pt_base_lo + 2 * vmid, static_cast<uint32_t>(c.phys | 3));
     wreg(g.ctx0_pt_base_lo + 2 * vmid + 1, static_cast<uint32_t>(c.phys >> 32));
@@ -2205,6 +2258,7 @@ IOReturn PhxBringup::newUserClient(task_t owningTask, void *securityID, UInt32 t
         sysctl_register_oid(&sysctl__debug_phxvcn_ack_miss);
         sysctl_register_oid(&sysctl__debug_phxvcn_jobs);
         sysctl_register_oid(&sysctl__debug_phxhost_ro_imports);
+        sysctl_register_oid(&sysctl__debug_phxvm_fault);
         sysctl_register_oid(&sysctl__debug_phxscanout_verify);
         sysctl_register_oid(&sysctl__debug_phxscanout_state);
         sysctl_register_oid(&sysctl__debug_phxscanout_copies);
