@@ -144,10 +144,11 @@ int main(void) {
     printf("PASS: a failed write: logged, tried again at the next save\n");
 
     /* switched off */
-    setenv("NVMTL_PCACHE", "0", 1); assert(nvpc_disabled()); unsetenv("NVMTL_PCACHE"); assert(!nvpc_disabled());
+    setenv("NVMTL_PCACHE", "0", 1); assert(nvpc_disabled()); setenv("NVMTL_PCACHE", "1", 1); assert(!nvpc_disabled());
+    unsetenv("NVMTL_PCACHE"); assert(nvpc_disabled());                     /* off unless asked for */
     memset(&g_pc, 0, sizeof g_pc); nvmtl_pcache_setup((VkDevice)(uintptr_t)1, dir, "x", icd, 0, 0);
     assert(nvmtl_pcache_get() == VK_NULL_HANDLE && g_pc.state == -1);
-    printf("PASS: off: NVMTL_PCACHE=0 seen, no cache handed out\n");
+    printf("PASS: off unless NVMTL_PCACHE=1, no cache handed out when off\n");
 
     /* the lowered-shader file */
     uint32_t spv[16] = { 0x07230203u, 0x00010500u, 0, 40, 0 }, info[4] = { 1, 16, 0, 3 }, got[4];

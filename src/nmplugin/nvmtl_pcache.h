@@ -37,10 +37,11 @@ static uint64_t nvpc_fnv(const void *p, size_t n) {
     return h;
 }
 
-// both caches off when asked (the environment, or the file a user can make without rebuilding anything)
+// both caches off unless asked for (NVMTL_PCACHE=1, in the environment or nvrm610.conf), and off whenever the kill file
+// is there: after the hangs of 2026-11-02 they come back only once their key covers the translator's switches (P1)
 static int nvpc_disabled(void) {
     const char *e = getenv("NVMTL_PCACHE");
-    return (e && *e == '0') || access(NVPC_KILL_FILE, F_OK) == 0;
+    return !(e && *e == '1') || access(NVPC_KILL_FILE, F_OK) == 0;
 }
 
 // ---- 1. the pipeline cache file: a header, then what vkGetPipelineCacheData gave
