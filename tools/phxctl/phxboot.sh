@@ -26,8 +26,20 @@ release() { sysctl -w debug.phxfb_hold=0 >/dev/null 2>&1; }
 # Autorestore. want_back <m2|hz120|gpucopy|vcn|gpu>: a fail-safe just turned that off; autorestore (at the end of a boot
 # that got that far) turns the wanted ones on for the next boot, counting attempts in a row ($G/autorestore.count, at
 # most 2); a boot through WindowServer's watch with nothing turned off sets the count back to 0.
+# Once a day per thing: one that fails again within 24 h of autorestore turning it back on stays off
+# ($G/autorestore.at.<thing>: when it was turned back on) until restore_gpu.sh. The 120 Hz switch and the SDMA minute
+# hang now and then: with only the count, which a good boot in between sets back to 0, autorestore put them back after
+# every hang and the Mac hung again and again (2026-11-01 22:09 - 11-02 night).
 AR=$G/phxboot-autorestore; ARW=$G/autorestore.wanted; ARC=$G/autorestore.count; REMOVED=""
-want_back() { REMOVED="$REMOVED $1"; [ -e "$AR" ] || return 0; grep -qx "$1" "$ARW" 2>/dev/null || echo "$1" >> "$ARW"; sync; }
+want_back() {
+    REMOVED="$REMOVED $1"; [ -e "$AR" ] || return 0
+    local at; at=$(cat "$G/autorestore.at.$1" 2>/dev/null || echo 0)
+    if [ $(( $(date +%s) - at )) -lt 86400 ]; then
+        echo "autorestore: $1 failed again within a day of being turned back on: left off (sudo bash ~/gpu/restore_gpu.sh turns it on)"
+        return 0
+    fi
+    grep -qx "$1" "$ARW" 2>/dev/null || echo "$1" >> "$ARW"; sync
+}
 autorestore() {
     [ -e "$AR" ] && [ -s "$ARW" ] || return 0
     local n f what; n=$(cat "$ARC" 2>/dev/null || echo 0); what=$(tr '\n' ' ' < "$ARW")
@@ -35,7 +47,7 @@ autorestore() {
         echo "autorestore: 2 attempts in a row did not hold; left off: $what(sudo bash ~/gpu/restore_gpu.sh turns them on again)"
         rm -f "$ARW"; sync; return 0
     fi
-    for f in $(cat "$ARW"); do case $f in
+    for f in $(cat "$ARW"); do date +%s > "$G/autorestore.at.$f"; case $f in
         m2) touch $G/phxboot-m2; nvram phxfb-boot=1 ;;
         hz120) touch $G/phxboot-120 ;;
         gpucopy) touch $G/phxboot-gpucopy ;;
@@ -86,10 +98,21 @@ if [ -e "$OFF" ]; then echo "kill switch present: nothing to do"; release; autor
 # The boot before turned SDMA copies on (as WindowServer got the panel) and never got a minute past it: the hang is put
 # on SDMA alone - SDMA copies off, the bring-up mark cleared so no kill switch, WindowServer stays on the GPU (build 38
 # hung WindowServer's display pipe that way, 2026-10-26 22:11)
+# $G/watch.progress ("<seconds into the watch> <frames on the panel>", written every 5 s of WindowServer's watch): a boot
+# whose panel was showing WindowServer's frames well into the watch did get through the switch - the hang was later and
+# is the bring-up mark's to judge, not 120 Hz's. Without it every hang in the watch turned 120 Hz off and was logged as a
+# failed switch, which hid the GPU hangs of 2026-11-02 behind "120 Hz" lines.
 if [ -e $G/hz120.pending ]; then
-    echo "the last boot did not get through the switch to 120 Hz: 120 Hz at boot off ($G/phxboot-120 removed)"
-    rm -f $G/hz120.pending $G/phxboot-120 "$MARK"; sync; want_back hz120
+    read -r wt wf < $G/watch.progress 2>/dev/null || { wt=0; wf=0; }
+    if [ "${wt:-0}" -ge 10 ] && [ "${wf:-0}" -ge 100 ] 2>/dev/null; then
+        echo "the last boot hung ${wt} s into WindowServer's watch, the panel at 120 Hz and showing frames ($wf): not the switch - 120 Hz stays on"
+        rm -f $G/hz120.pending; sync
+    else
+        echo "the last boot did not get through the switch to 120 Hz: 120 Hz at boot off ($G/phxboot-120 removed)"
+        rm -f $G/hz120.pending $G/phxboot-120 "$MARK"; sync; want_back hz120
+    fi
 fi
+rm -f $G/watch.progress
 if [ -e $G/gpucopy.pending ]; then
     echo "the last boot hung within a minute of turning SDMA copies on: SDMA copies off ($G/phxboot-gpucopy removed)"
     rm -f $G/gpucopy.pending $G/phxboot-gpucopy "$MARK"; sync; want_back gpucopy
@@ -120,7 +143,7 @@ touch "$MARK"; sync
 # An orderly shutdown (launchd's SIGTERM) is not a hang: drop the marks, so a reboot asked for during the bring-up or the
 # watches does not set the kill switch at the next boot (go.sh rebooted 23:23 mid-watch, 2026-10-26). A real hang or a
 # forced power-off sends nothing and leaves them.
-trap 'echo "$(date "+%T") shutdown: marks cleared"; rm -f "$MARK" $G/gpucopy.pending $G/hz120.pending $G/vcn.pending
+trap 'echo "$(date "+%T") shutdown: marks cleared"; rm -f "$MARK" $G/gpucopy.pending $G/hz120.pending $G/vcn.pending $G/watch.progress
       [ "$(radv_state)" = tried ] && radv_set new; sync; exit 0' TERM
 # a new RADV is on trial from here: WindowServer gets it with the arming below
 [ "$(radv_state)" = new ] && radv_set tried && echo "new RADV on trial this boot (kept once WindowServer is through its watch)"
@@ -186,12 +209,13 @@ if [ $M2 = 1 ]; then
     fi
     for ((t = 0; t < 90; t += 5)); do
         sleep 5 & wait $!   # wait, not sleep: a SIGTERM runs the trap at once
+        echo "$((t + 5)) $(sysctl -n debug.nvaccel_iop_ok 2>/dev/null || echo 0)" > $G/watch.progress; sync
         n=$(( $(ls $DR | grep -c '^WindowServer[-_]') - before ))
         [ $n -ge 3 ] && m2_fail "WindowServer crashed or hung $n times on the GPU"
     done
     pgrep -qx WindowServer || m2_fail "no WindowServer"
     echo "WindowServer pid $(pgrep -x WindowServer), frames on the panel $(sysctl -n debug.nvaccel_iop_ok)"
-    rm -f $G/hz120.pending; sync
+    rm -f $G/hz120.pending $G/watch.progress; sync
     [ -e $G/radv.pending ] && { rm -f $G/radv.pending; sync; echo "the new RADV kept: WindowServer got through its watch on it"; }
     # through the watch with nothing turned off: the autorestore attempts start from 0 again
     [ -z "$REMOVED" ] && [ -e "$AR" ] && [ "$(cat "$ARC" 2>/dev/null || echo 0)" != 0 ] && { echo 0 > "$ARC"; echo "autorestore: a good boot, attempts back to 0"; }

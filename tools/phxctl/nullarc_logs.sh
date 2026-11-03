@@ -3,7 +3,7 @@
 # the nullarc-strix-*.zip packages), else to ~/nullarc_logs. Every test script calls it on exit, the given files (its own
 # log) included; after a hang, a black screen or an odd boot, run it by hand: bash ~/gpu/nullarc_logs.sh afterhang
 #   boot.txt      this boot: the kexts, the plugin, RADV, phxboot, WindowServer errors (unified log, filtered)
-#   prevboot.txt  the 3 hours before this boot, same filter: what the boot that hung or rebooted said
+#   prevboot.txt  the 20 minutes before this boot, same filter: what the boot that hung or rebooted said
 #   state.txt     versions, boot-args, NVRAM, phxboot switches, ioreg of PhxBringup/PhxAMDFB/NMXAccel, debug.* sysctls
 #   phxboot.log, bringup logs, the snapshots phxboot takes at boot ($G/logs), crash/panic reports of the last 6 hours
 # Never asks for a password: what needs root is taken only when sudo works without one (or when run as root).
@@ -35,19 +35,24 @@ trim() { local t="$1.tmp"; grep -v -e 'cfg+0x' -e "$SPAM" > "$t"; if [ "$(wc -l 
          { head -15000 "$t"; echo "... ($(($(wc -l < "$t") - 30000)) lines left out) ..."; tail -15000 "$t"; } > "$1"; else mv "$t" "$1"; fi; rm -f "$t"; }
 # each log query gets 60 s at most (the log process itself is killed then): a full read of the unified log took minutes
 # and looked like a hang after a test's "done" (2026-10-27)
-limit() { "$@" & local p=$!; ( sleep 60; kill $p ) >/dev/null 2>&1 & local w=$!; wait $p 2>/dev/null; kill $w 2>/dev/null; }   # the watcher keeps no output open: "| tee" would wait for it
+# LIMIT_S: the window query below gets 180 s - it reads ~13 minutes of the log a minute, and a window given by hand is
+# there to see the minutes before a hang; cut at 60 s, the 3-hour look back of 2026-11-01 ended 3 h before the hang
+LIMIT_S=60
+limit() { "$@" & local p=$!; ( sleep $LIMIT_S; kill $p ) >/dev/null 2>&1 & local w=$!; wait $p 2>/dev/null; kill $w 2>/dev/null; }   # the watcher keeps no output open: "| tee" would wait for it
 q() { limit log show "$@" --style compact --info --predicate "$PRED"; }
 echo "== collecting logs for the USB stick (up to a minute)..."
 # the log queries are the slow part: run them side by side
 ( q --last 2h > "$D/boot.txt.raw"; trim "$D/boot.txt" < "$D/boot.txt.raw"; rm -f "$D/boot.txt.raw" ) &
 P1=$!
 if [ -n "$BOOT" ]; then
-    ( q --start "$(date -r $((BOOT - 10800)) '+%Y-%m-%d %H:%M:%S')" --end "$(date -r "$BOOT" '+%Y-%m-%d %H:%M:%S')" > "$D/prevboot.txt.raw"
+    # the 20 minutes before this boot, 180 s to read them: the 3 hours read from their start, cut at 60 s, ended hours
+    # before the hang they were for (2026-11-02)
+    ( LIMIT_S=180; q --start "$(date -r $((BOOT - 1200)) '+%Y-%m-%d %H:%M:%S')" --end "$(date -r "$BOOT" '+%Y-%m-%d %H:%M:%S')" > "$D/prevboot.txt.raw"
       trim "$D/prevboot.txt" < "$D/prevboot.txt.raw"; rm -f "$D/prevboot.txt.raw" ) &
     P2=$!
 fi
 if [ -n "${NULLARC_LOGS_SINCE:-}" ]; then
-    ( q --start "$NULLARC_LOGS_SINCE" --end "${NULLARC_LOGS_UNTIL:-$(date '+%Y-%m-%d %H:%M:%S')}" > "$D/window.txt.raw"
+    ( LIMIT_S=180; q --start "$NULLARC_LOGS_SINCE" --end "${NULLARC_LOGS_UNTIL:-$(date '+%Y-%m-%d %H:%M:%S')}" > "$D/window.txt.raw"
       trim "$D/window.txt" < "$D/window.txt.raw"; rm -f "$D/window.txt.raw" ) &
     P3=$!
 fi

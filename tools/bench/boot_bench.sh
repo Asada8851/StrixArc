@@ -145,13 +145,43 @@ setup; touch "$B/G/hz120.pending" "$B/db/phxboot.pending"
 boot
 check "120 Hz stays off, no autorestore line" "[ ! -e $B/G/phxboot-120 ] && ! grep -q autorestore $B/G/phxboot.log"
 
+echo "## A8. autorestore: the 120 Hz switch hangs, back on; a good boot; it hangs again the same day -> left off"
+setup; touch "$B/G/phxboot-autorestore" "$B/G/hz120.pending" "$B/db/phxboot.pending"
+boot
+check "first hang: back on (attempt 1), the time it was turned back on kept" "grep -q 'autorestore: back on .*hz120' $B/G/phxboot.log && [ -e $B/G/phxboot-120 ] && [ -s $B/G/autorestore.at.hz120 ]"
+: > "$B/G/phxboot.log"; boot
+check "a good boot in between: count back to 0, the day's mark stays" "grep -q 'a good boot, attempts back to 0' $B/G/phxboot.log && [ -s $B/G/autorestore.at.hz120 ]"
+: > "$B/G/phxboot.log"; touch "$B/G/hz120.pending" "$B/db/phxboot.pending"; boot
+check "second hang within the day: left off with the reason, not wanted back" "grep -q 'autorestore: hz120 failed again within a day of being turned back on: left off' $B/G/phxboot.log && [ ! -e $B/G/phxboot-120 ] && ! grep -qx hz120 $B/G/autorestore.wanted 2>/dev/null && ! grep -q 'autorestore: back on' $B/G/phxboot.log"
+
+echo "## A9. autorestore: turned back on more than a day ago -> a new hang gets its attempt again"
+setup; touch "$B/G/phxboot-autorestore" "$B/G/hz120.pending" "$B/db/phxboot.pending"; echo $(( $(date +%s) - 90000 )) > "$B/G/autorestore.at.hz120"
+boot
+check "back on, its time renewed" "grep -q 'autorestore: back on .*hz120' $B/G/phxboot.log && [ -e $B/G/phxboot-120 ] && [ \$(( \$(date +%s) - \$(cat $B/G/autorestore.at.hz120) )) -lt 60 ]"
+
+echo "## S1a. a hang 30 s into the watch, the panel at 120 Hz with frames: 120 Hz stays on, the bring-up mark judges"
+setup; touch "$B/G/phxboot-120" "$B/G/hz120.pending" "$B/db/phxboot.pending"; echo "30 2500" > "$B/G/watch.progress"
+boot
+check "not blamed on 120 Hz: it stays, the mark set the kill switch, progress cleared" "grep -q 'hung 30 s into WindowServer.s watch, the panel at 120 Hz and showing frames (2500): not the switch' $B/G/phxboot.log && [ -e $B/G/phxboot-120 ] && [ -e $B/G/phxboot-off ] && grep -q 'previous attempt did not finish' $B/G/phxboot.log && [ ! -e $B/G/watch.progress ]"
+
+echo "## S1b. a hang before the watch showed frames (a dark panel after the switch): 120 Hz off, as before"
+setup; touch "$B/G/phxboot-120" "$B/G/hz120.pending" "$B/db/phxboot.pending"; echo "5 0" > "$B/G/watch.progress"
+boot
+check "blamed on the switch: 120 Hz off, no kill switch" "grep -q 'did not get through the switch to 120 Hz' $B/G/phxboot.log && [ ! -e $B/G/phxboot-120 ] && [ ! -e $B/G/phxboot-off ]"
+
+echo "## S1c. a boot through the watch leaves no progress file; the watch wrote it while it ran"
+setup; touch "$B/G/phxboot-120"
+boot
+check "progress written during the watch, gone after it" "[ ! -e $B/G/watch.progress ] && grep -q 'WindowServer pid 4242, frames on the panel 1234' $B/G/phxboot.log"
+
 echo "## A7. restore_gpu.sh: everything on for the next boot"
 setup; touch "$B/G/phxboot-off" "$B/db/phxboot.pending" "$B/G/hz120.pending"; echo hz120 > "$B/G/autorestore.wanted"; echo 2 > "$B/G/autorestore.count"
+date +%s > "$B/G/autorestore.at.hz120"; date +%s > "$B/G/autorestore.at.gpucopy"
 mkdir -p "$B/LD" && touch "$B/LD/local.phxboot.plist"
 sed -e "s|/Users/Shared/gpu|$B/G|g; s|/var/db/phxboot.pending|$B/db/phxboot.pending|g; s|/var/log/phxboot.log|$B/G/phxboot.log|g" \
     -e "s|/Library/LaunchDaemons|$B/LD|g" "$R/tools/phxctl/restore_gpu.sh" > "$B/restore_gpu.sh"
 PATH=$B/fake:$PATH bash "$B/restore_gpu.sh" --no-reboot < /dev/null > "$B/r.txt" 2>&1
-check "flags on, marks and kill switch gone, attempts 0, NVRAM armed" "for f in phxboot-m2 phxboot-120 phxboot-gpucopy phxboot-vcn phxboot-autorestore; do [ -e $B/G/\$f ] || exit 1; done; [ ! -e $B/G/phxboot-off ] && [ ! -e $B/db/phxboot.pending ] && [ ! -e $B/G/hz120.pending ] && [ \"\$(cat $B/G/autorestore.count)\" = 0 ] && [ ! -e $B/G/autorestore.wanted ] && grep -q 'nvram phxfb-boot=1' $B/actions.log"
+check "flags on, marks and kill switch gone, attempts 0, NVRAM armed" "for f in phxboot-m2 phxboot-120 phxboot-gpucopy phxboot-vcn phxboot-autorestore; do [ -e $B/G/\$f ] || exit 1; done; [ ! -e $B/G/phxboot-off ] && [ ! -e $B/db/phxboot.pending ] && [ ! -e $B/G/hz120.pending ] && [ \"\$(cat $B/G/autorestore.count)\" = 0 ] && [ ! -e $B/G/autorestore.wanted ] && ! ls $B/G/autorestore.at.* >/dev/null 2>&1 && grep -q 'nvram phxfb-boot=1' $B/actions.log"
 check "and the first boot after it runs all of it" "boot; grep -q 'panel at 120 Hz\\|hz: 120' $B/G/phxboot.log $B/actions.log && grep -q 'frames copied by SDMA' $B/G/phxboot.log && grep -q 'VCN up and handed' $B/G/phxboot.log"
 
 echo "## 7. update_radv.sh: install, then --undo"
