@@ -1040,13 +1040,12 @@ static int nvmtl_vk_initialize(void)
             !pvkGetAccelerationStructureDeviceAddressKHR) { nvlog("vk: ray tracing entry points missing — ray tracing OFF"); g_rt = 0; }
     }
     nvlog("vk: ray tracing %s", g_rt ? "AVAILABLE (acceleration structures + ray queries on NVK's software BVH)" : "ABSENT on this NVK");
-    // W2b: the process's pipeline cache, from the file an earlier start wrote - where Mesa's own disk cache is off (an
-    // effective uid or gid unlike the real one: WindowServer), or with NVMTL_PCACHE=1
+    // W2b: the process's pipeline cache, from the file an earlier start wrote - WindowServer (where Mesa's own disk cache
+    // is off: an effective uid unlike the real one), or any process with NVMTL_PCACHE=1
     pvkCreatePipelineCache = (PFN_vkCreatePipelineCache)pvkGetDeviceProcAddr(g_dev, "vkCreatePipelineCache");
     pvkGetPipelineCacheData = (PFN_vkGetPipelineCacheData)pvkGetDeviceProcAddr(g_dev, "vkGetPipelineCacheData");
     {
-        const char *e = getenv("NVMTL_PCACHE");
-        const int on = !nvpc_disabled() && ((e && *e == '1') || getuid() != geteuid() || getgid() != getegid());
+        const int on = nvpc_wanted(getprogname());
         char ucd[PATH_MAX]; const size_t n = confstr(_CS_DARWIN_USER_CACHE_DIR, ucd, sizeof ucd);
         nvmtl_pcache_setup(g_dev, (n > 0 && n <= sizeof ucd) ? ucd : NULL, getprogname(), NVMTL_ICD_LIB, on, (int64_t)nvs_now());
     }
@@ -3453,16 +3452,16 @@ static NSData *nvmtl_address_shader_g_disk(const void *data, size_t len, uint32_
         Dl_info di; struct stat st;
         if (dladdr((const void *)nvmtl_address_shader_g0, &di) && di.dli_fname && stat(di.dli_fname, &st) == 0)
             snprintf(plugin, sizeof plugin, "%lld.%lld", (long long)st.st_size, (long long)st.st_mtime);
-        off = !plugin[0] || nvpc_disabled() || getenv("NVMTL_LOWCACHE_OFF") != NULL;
+        off = !plugin[0] || !nvpc_wanted(getprogname()) || getenv("NVMTL_LOWCACHE_OFF") != NULL;
         nvlog("lowering cache: %s (plugin %s)", off ? "OFF" : "on disk", plugin[0] ? plugin : "unknown");
     });
     NSString *path = nil;
     if (!off && nvmtl_xlate_ready()) {
         const uint32_t sw[4] = { flags, (uint32_t)nvmtl_table_ubo(), (uint32_t)nvmtl_align_guard_on(), xlate_lower_ex != NULL };
-        const uint64_t n64 = len;
+        const uint64_t n64 = len, env = nvpc_env_hash();
         unsigned char h[CC_SHA256_DIGEST_LENGTH]; CC_SHA256_CTX c; CC_SHA256_Init(&c);
-        CC_SHA256_Update(&c, "lower1", 6); CC_SHA256_Update(&c, plugin, (CC_LONG)strlen(plugin));
-        CC_SHA256_Update(&c, sw, sizeof sw); CC_SHA256_Update(&c, &n64, sizeof n64);
+        CC_SHA256_Update(&c, "lower2", 6); CC_SHA256_Update(&c, plugin, (CC_LONG)strlen(plugin));
+        CC_SHA256_Update(&c, sw, sizeof sw); CC_SHA256_Update(&c, &env, sizeof env); CC_SHA256_Update(&c, &n64, sizeof n64);
         for (size_t o = 0; o < len; o += 1u << 30) CC_SHA256_Update(&c, (const char *)data + o, (CC_LONG)MIN((size_t)1u << 30, len - o));
         CC_SHA256_Final(h, &c);
         path = nvmtl_spvcache_path_digest(h, @"lower");

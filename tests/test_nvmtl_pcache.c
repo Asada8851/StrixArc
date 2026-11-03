@@ -2,7 +2,8 @@
  * driver whose pipeline cache is a byte blob: the first start saves only after 30 s and only when something was compiled;
  * the next start hands the saved bytes back to the driver and drops its crash marker after a minute; a start after one
  * that died within that minute, a file from another driver build, a damaged file, data the driver refuses, a cache past
- * the size cap, data that grows between the two size calls, and a failed write; then the lowered-shader file format. */
+ * the size cap, data that grows between the two size calls, and a failed write; a file made with other settings (P1);
+ * who gets the caches; the settings hash; then the lowered-shader file format and its SPIR-V walk. */
 #define _GNU_SOURCE
 #include <assert.h>
 #include <pthread.h>
@@ -113,6 +114,14 @@ int main(void) {
     assert(g_init_n == 0 && !exists(file) && count("cut short or damaged") == 1);
     printf("PASS: a damaged file: not used, removed\n");
 
+    /* P1: a file made with other settings (the environment hash in its header differs): not used, removed */
+    start(1250 * S); nvmtl_pcache_note(&m); nvmtl_pcache_tick(1281 * S); assert(exists(file));
+    { struct nvpc_hdr hh; f = fopen(file, "r+b"); assert(fread(&hh, sizeof hh, 1, f) == 1); hh.env ^= 1; fseek(f, 0, SEEK_SET);
+      fwrite(&hh, sizeof hh, 1, f); fclose(f); }
+    start(1290 * S);
+    assert(g_init_n == 0 && !exists(file) && count("made with other settings") == 1);
+    printf("PASS: a file made with other settings: not used, removed\n");
+
     /* the driver refuses the data: an empty cache instead */
     start(1300 * S); nvmtl_pcache_note(&m); nvmtl_pcache_tick(1331 * S);
     g_refuse_data = 1; g_creates = 0;
@@ -143,23 +152,43 @@ int main(void) {
     assert(count("writing") == 1 && atomic_load(&g_pc.dirty) && !atomic_load(&g_pc.saving));
     printf("PASS: a failed write: logged, tried again at the next save\n");
 
+    /* who gets the caches: WindowServer, or anyone with NVMTL_PCACHE=1; nobody with NVMTL_PCACHE=0 */
+    unsetenv("NVMTL_PCACHE"); assert(nvpc_wanted("WindowServer") && !nvpc_wanted("Dock") && !nvpc_wanted(NULL));
+    setenv("NVMTL_PCACHE", "1", 1); assert(nvpc_wanted("Dock") && nvpc_wanted("WindowServer"));
+    setenv("NVMTL_PCACHE", "0", 1); assert(!nvpc_wanted("WindowServer") && !nvpc_wanted("Dock"));
+    unsetenv("NVMTL_PCACHE");
+    printf("PASS: on in WindowServer by default, elsewhere with NVMTL_PCACHE=1, nowhere with NVMTL_PCACHE=0\n");
+
+    /* the settings hash: order does not matter; a switch of the plugin, the translator or RADV changes it; unrelated
+       variables and the caches' own switches do not */
+    { char *a[] = { "NVMTL_FOO=1", "RADV_DEBUG=x", "HOME=/a", NULL }, *b[] = { "HOME=/b", "RADV_DEBUG=x", "NVMTL_FOO=1", "NVMTL_PCACHE=1", "NVMTL_LOWCACHE_OFF=1", NULL };
+      char *c[] = { "NVMTL_FOO=2", "RADV_DEBUG=x", NULL }, *d[] = { "NVMTL_FOO=1", "RADV_DEBUG=y", NULL }, *e[] = { "NVMTL_FOO=1", "RADV_DEBUG=x", "ACO_DEBUG=z", NULL };
+      const uint64_t ha = nvpc_env_hash_of(a);
+      assert(ha == nvpc_env_hash_of(b) && ha != nvpc_env_hash_of(c) && ha != nvpc_env_hash_of(d) && ha != nvpc_env_hash_of(e)); }
+    printf("PASS: settings hash: order-free, changes with NVMTL_/RADV_/ACO_ switches, not with HOME or the cache switches\n");
+
     /* switched off */
-    setenv("NVMTL_PCACHE", "0", 1); assert(nvpc_disabled()); setenv("NVMTL_PCACHE", "1", 1); assert(!nvpc_disabled());
-    unsetenv("NVMTL_PCACHE"); assert(nvpc_disabled());                     /* off unless asked for */
     memset(&g_pc, 0, sizeof g_pc); nvmtl_pcache_setup((VkDevice)(uintptr_t)1, dir, "x", icd, 0, 0);
     assert(nvmtl_pcache_get() == VK_NULL_HANDLE && g_pc.state == -1);
-    printf("PASS: off unless NVMTL_PCACHE=1, no cache handed out when off\n");
+    printf("PASS: no cache handed out when off\n");
 
     /* the lowered-shader file */
-    uint32_t spv[16] = { 0x07230203u, 0x00010500u, 0, 40, 0 }, info[4] = { 1, 16, 0, 3 }, got[4];
+    /* header, five OpCapability Shader, an OpNop: 16 words that walk to the end */
+    uint32_t spv[16] = { 0x07230203u, 0x00010500u, 0, 40, 0, 0x00020011u, 1, 0x00020011u, 1, 0x00020011u, 1, 0x00020011u, 1,
+                         0x00020011u, 1, 0x00010000u }, info[4] = { 1, 16, 0, 3 }, got[4];
     unsigned char buf[sizeof(struct nvlw_hdr) + sizeof spv]; const void *s; size_t sn;
     assert(nvlw_size(sizeof spv) == sizeof buf);
     nvlw_pack(buf, info, spv, sizeof spv);
     assert(nvlw_unpack(buf, sizeof buf, got, &s, &sn) == 0 && sn == sizeof spv && !memcmp(s, spv, sn) && !memcmp(got, info, sizeof got));
     assert(nvlw_unpack(buf, sizeof buf - 4, got, &s, &sn) != 0);                 /* cut short */
     buf[sizeof buf - 1] ^= 1; assert(nvlw_unpack(buf, sizeof buf, got, &s, &sn) != 0); buf[sizeof buf - 1] ^= 1;   /* damaged */
+    /* checksummed but not a sound module: an instruction running past the end, a zero word count, an id bound of 0 */
+    spv[15] = 0x00020000u; nvlw_pack(buf, info, spv, sizeof spv); assert(nvlw_unpack(buf, sizeof buf, got, &s, &sn) != 0);
+    spv[15] = 0x00000000u; nvlw_pack(buf, info, spv, sizeof spv); assert(nvlw_unpack(buf, sizeof buf, got, &s, &sn) != 0);
+    spv[15] = 0x00010000u; spv[3] = 0; nvlw_pack(buf, info, spv, sizeof spv); assert(nvlw_unpack(buf, sizeof buf, got, &s, &sn) != 0);
+    spv[3] = 40; nvlw_pack(buf, info, spv, sizeof spv); assert(nvlw_unpack(buf, sizeof buf, got, &s, &sn) == 0);
     spv[0] = 0; nvlw_pack(buf, info, spv, sizeof spv); assert(nvlw_unpack(buf, sizeof buf, got, &s, &sn) != 0);   /* not SPIR-V */
-    printf("PASS: lowered-shader file: round trip; cut short, damaged, not SPIR-V refused\n");
+    printf("PASS: lowered-shader file: round trip; cut short, damaged, not SPIR-V, past its end, zero-length op, bound 0 refused\n");
     char cmd[300]; snprintf(cmd, sizeof cmd, "rm -rf %s", dir); if (system(cmd)) {}
     printf("test_nvmtl_pcache: all passed\n");
     return 0;

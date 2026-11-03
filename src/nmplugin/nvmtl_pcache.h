@@ -8,8 +8,13 @@
 //     minute of a start that loaded the file, the next start drops it (a marker file stands for that minute).
 //  2. Lowered shaders (the translator's buffer-address passes): one file per shader in the translated-shader folder, the
 //     lowering's info words and its SPIR-V, keyed by everything the output depends on (nvmtl_vk.c builds the key).
-// Off: NVMTL_PCACHE=0 or the file /Users/Shared/gpu/nvmtl-no-pcache (both caches); NVMTL_PCACHE=1 turns the pipeline
-// file on where Mesa's own cache works too. Plain C with Vulkan types: tests/test_nvmtl_pcache.c builds it on Linux.
+// P1 (round 80): both are on in WindowServer only (the process they were made for; NVMTL_PCACHE=1 adds any other), and
+// both keys carry a hash of every setting the output can depend on - the plugin's, the translator's and RADV's
+// environment switches, nvrm610.conf's included (the plugin loads it into the environment first) - so a changed switch
+// starts empty instead of reusing what other settings produced. A lowered shader read back is also walked as SPIR-V
+// (header, then instructions that end exactly at the end) before it is used.
+// Off: NVMTL_PCACHE=0 or the file /Users/Shared/gpu/nvmtl-no-pcache (both caches). Plain C with Vulkan types:
+// tests/test_nvmtl_pcache.c builds it on Linux.
 // Part of the single translation unit NVMTLDevice.m builds (included by nvmtl_vk.c, after nvmtl_stats.h).
 #include <errno.h>
 #include <fcntl.h>
@@ -37,43 +42,81 @@ static uint64_t nvpc_fnv(const void *p, size_t n) {
     return h;
 }
 
-// both caches off unless asked for (NVMTL_PCACHE=1, in the environment or nvrm610.conf), and off whenever the kill file
-// is there: after the hangs of 2026-11-02 they come back only once their key covers the translator's switches (P1)
-static int nvpc_disabled(void) {
+// on in WindowServer, or wherever NVMTL_PCACHE=1 (environment or nvrm610.conf); off with NVMTL_PCACHE=0 or the kill file.
+// (After the hangs of 2026-11-02 they were off everywhere; the caches of that night all checked valid - R0 - and the
+// keys now cover the switches, P1.)
+static int nvpc_wanted(const char *prog) {
     const char *e = getenv("NVMTL_PCACHE");
-    return !(e && *e == '1') || access(NVPC_KILL_FILE, F_OK) == 0;
+    if ((e && *e == '0') || access(NVPC_KILL_FILE, F_OK) == 0) return 0;
+    return (e && *e == '1') || (prog && !strcmp(prog, "WindowServer"));
+}
+
+// the settings the caches' output depends on: every environment variable of the plugin (NVMTL_, NVK_, NVRM_ - the
+// translator reads NVMTL_ ones too) and of RADV / Mesa (RADV_, ACO_, MESA_, NIR_, AMD_), name and value, in name order;
+// the caches' own on/off switches are left out. Hashed once per process. (A bundle has no `environ` of its own on macOS -
+// environ(7): only a linked program does - so the plugin asks _NSGetEnviron; the Linux test reads environ.)
+#ifdef __APPLE__
+#include <crt_externs.h>
+#define NVPC_ENVIRON (*_NSGetEnviron())
+#else
+extern char **environ;
+#define NVPC_ENVIRON environ
+#endif
+static int nvpc_env_cmp(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
+static uint64_t nvpc_env_hash_of(char *const *env) {
+    static const char *const pre[] = { "NVMTL_", "NVK_", "NVRM_", "RADV_", "ACO_", "MESA_", "NIR_", "AMD_" };
+    size_t n = 0, k = 0;
+    for (char *const *e = env; e && *e; e++) n++;
+    const char **v = (const char **)malloc((n ? n : 1) * sizeof *v);
+    if (!v) return 0;
+    for (char *const *e = env; e && *e; e++) {
+        if (!strncmp(*e, "NVMTL_PCACHE=", 13) || !strncmp(*e, "NVMTL_LOWCACHE_OFF=", 19)) continue;
+        for (size_t i = 0; i < sizeof pre / sizeof pre[0]; i++)
+            if (!strncmp(*e, pre[i], strlen(pre[i]))) { v[k++] = *e; break; }
+    }
+    qsort(v, k, sizeof *v, nvpc_env_cmp);
+    uint64_t h = 0xcbf29ce484222325ull;
+    for (size_t i = 0; i < k; i++) { h ^= nvpc_fnv(v[i], strlen(v[i]) + 1); h *= 0x100000001b3ull; }
+    free(v);
+    return h;
+}
+static uint64_t nvpc_env_hash(void) {
+    static _Atomic uint64_t h; static _Atomic int done;
+    if (!atomic_load(&done)) { atomic_store(&h, nvpc_env_hash_of(NVPC_ENVIRON)); atomic_store(&done, 1); }
+    return atomic_load(&h);
 }
 
 // ---- 1. the pipeline cache file: a header, then what vkGetPipelineCacheData gave
-struct nvpc_hdr { char magic[8]; uint32_t version, hdr_size; uint64_t icd_size; int64_t icd_mtime; uint64_t len, sum; };
+struct nvpc_hdr { char magic[8]; uint32_t version, hdr_size; uint64_t icd_size; int64_t icd_mtime; uint64_t env, len, sum; };
 static PFN_vkCreatePipelineCache pvkCreatePipelineCache;
 static PFN_vkGetPipelineCacheData pvkGetPipelineCacheData;
 static struct {
     int state;                          // 0 not set up, 1 on, -1 off
     VkDevice dev; VkPipelineCache cache;
     char path[PATH_MAX], mark[PATH_MAX + 16];
-    uint64_t icd_size; int64_t icd_mtime, t0;
+    uint64_t icd_size, env; int64_t icd_mtime, t0;
     size_t loaded;
     _Atomic int dirty, saving, marked, full;
     _Atomic uint64_t saved_at;
 } g_pc;
 
 // the file's payload if it is whole and made for this driver file; else NULL, with the reason
-static void *nvpc_read(const char *path, uint64_t icd_size, int64_t icd_mtime, size_t *len, const char **why) {
+static void *nvpc_read(const char *path, uint64_t icd_size, int64_t icd_mtime, uint64_t env, size_t *len, const char **why) {
     *len = 0; *why = "no file";
     FILE *f = fopen(path, "rb"); if (!f) return NULL;
     struct nvpc_hdr h; void *d = NULL;
-    if (fread(&h, sizeof h, 1, f) != 1 || memcmp(h.magic, "NVPCACHE", 8) || h.version != 1 || h.hdr_size != sizeof h) *why = "not a pipeline cache of this format";
+    if (fread(&h, sizeof h, 1, f) != 1 || memcmp(h.magic, "NVPCACHE", 8) || h.version != 2 || h.hdr_size != sizeof h) *why = "not a pipeline cache of this format";
     else if (h.icd_size != icd_size || h.icd_mtime != icd_mtime) *why = "made with another RADV";
+    else if (h.env != env) *why = "made with other settings";
     else if (!h.len || h.len > NVPC_MAX_BYTES) *why = "size out of range";
     else if (!(d = malloc(h.len)) || fread(d, 1, h.len, f) != h.len || nvpc_fnv(d, h.len) != h.sum) { *why = "cut short or damaged"; free(d); d = NULL; }
     else { *len = h.len; *why = NULL; }
     fclose(f);
     return d;
 }
-static int nvpc_write(const char *path, const void *data, size_t len, uint64_t icd_size, int64_t icd_mtime) {
+static int nvpc_write(const char *path, const void *data, size_t len, uint64_t icd_size, int64_t icd_mtime, uint64_t env) {
     char tmp[PATH_MAX + 32]; snprintf(tmp, sizeof tmp, "%s.tmp.%d", path, (int)getpid());
-    struct nvpc_hdr h = { .version = 1, .hdr_size = sizeof h, .icd_size = icd_size, .icd_mtime = icd_mtime, .len = len, .sum = nvpc_fnv(data, len) };
+    struct nvpc_hdr h = { .version = 2, .hdr_size = sizeof h, .icd_size = icd_size, .icd_mtime = icd_mtime, .env = env, .len = len, .sum = nvpc_fnv(data, len) };
     memcpy(h.magic, "NVPCACHE", 8);
     const int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0600);
     if (fd < 0) return -1;
@@ -91,7 +134,7 @@ static void nvmtl_pcache_setup(VkDevice dev, const char *dir, const char *prog, 
     if (!on || !dir || !pvkCreatePipelineCache || !pvkGetPipelineCacheData) return;
     struct stat st;
     if (stat(icd, &st) != 0) { nvlog("pcache: OFF - driver file %s: %s", icd, strerror(errno)); return; }
-    g_pc.icd_size = (uint64_t)st.st_size; g_pc.icd_mtime = (int64_t)st.st_mtime;
+    g_pc.icd_size = (uint64_t)st.st_size; g_pc.icd_mtime = (int64_t)st.st_mtime; g_pc.env = nvpc_env_hash();
     if (snprintf(g_pc.path, sizeof g_pc.path, "%snvmtl-pcache-%s.bin", dir, prog ? prog : "x") >= (int)sizeof g_pc.path) return;
     snprintf(g_pc.mark, sizeof g_pc.mark, "%s.loading", g_pc.path);
     void *data = NULL; size_t len = 0; const char *why = NULL;
@@ -99,7 +142,7 @@ static void nvmtl_pcache_setup(VkDevice dev, const char *dir, const char *prog, 
         nvlog("pcache: the last start died within a minute of loading %s - dropped, this start compiles again", g_pc.path);
         unlink(g_pc.path); unlink(g_pc.mark);
     } else {
-        data = nvpc_read(g_pc.path, g_pc.icd_size, g_pc.icd_mtime, &len, &why);
+        data = nvpc_read(g_pc.path, g_pc.icd_size, g_pc.icd_mtime, g_pc.env, &len, &why);
         if (!data && access(g_pc.path, F_OK) == 0) { nvlog("pcache: %s not used (%s) - removed", g_pc.path, why); unlink(g_pc.path); }
     }
     VkPipelineCacheCreateInfo ci = { VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO, NULL, 0, len, data };
@@ -140,7 +183,7 @@ static void nvmtl_pcache_save_now(void *unused) {
         free(d); d = NULL; if (r != VK_INCOMPLETE) break;
     }
     if (d) {
-        if (nvpc_write(g_pc.path, d, n, g_pc.icd_size, g_pc.icd_mtime) == 0) { nvs_add(NVS_PC_SAVE, 1); nvs_add(NVS_PC_SAVE_B, n); }
+        if (nvpc_write(g_pc.path, d, n, g_pc.icd_size, g_pc.icd_mtime, g_pc.env) == 0) { nvs_add(NVS_PC_SAVE, 1); nvs_add(NVS_PC_SAVE_B, n); }
         else { nvlog("pcache: writing %s failed: %s", g_pc.path, strerror(errno)); atomic_store(&g_pc.dirty, 1); }
         free(d);
     }
@@ -165,7 +208,18 @@ static void nvlw_pack(void *out, const uint32_t info[4], const void *spv, size_t
     struct nvlw_hdr h = { NVLW_MAGIC, 1, { info[0], info[1], info[2], info[3] }, (uint32_t)n, 0, nvpc_fnv(spv, n) };
     memcpy(out, &h, sizeof h); memcpy((char *)out + sizeof h, spv, n);
 }
-// 0 and the SPIR-V inside `p` when the file is whole
+// a SPIR-V module's structure: the 5-word header (magic, a 1.x version, an id bound, schema 0), then instructions whose
+// word counts end exactly at the module's end. Not a validator: it tells a module from a damaged or foreign file that
+// happened to pass the checksum, before RADV gets it.
+static int nvlw_spirv_ok(const void *spv, size_t n) {
+    if (n < 20 || n % 4) return 0;
+    const uint32_t *w = (const uint32_t *)spv; const size_t nw = n / 4;
+    if (w[0] != 0x07230203u || (w[1] >> 16) != 1 || w[3] == 0 || w[4] != 0) return 0;
+    size_t i = 5;
+    while (i < nw) { const uint32_t wc = w[i] >> 16; if (!wc || wc > nw - i) return 0; i += wc; }
+    return i == nw;
+}
+// 0 and the SPIR-V inside `p` when the file is whole and a structurally sound module
 static int nvlw_unpack(const void *p, size_t n, uint32_t info[4], const void **spv, size_t *spv_len) {
     struct nvlw_hdr h;
     if (n < sizeof h + 20) return -1;
@@ -173,7 +227,7 @@ static int nvlw_unpack(const void *p, size_t n, uint32_t info[4], const void **s
     const uint8_t *s = (const uint8_t *)p + sizeof h; uint32_t m;
     if (h.magic != NVLW_MAGIC || h.version != 1 || h.len != n - sizeof h || h.len % 4) return -1;
     memcpy(&m, s, 4);
-    if (m != 0x07230203u || nvpc_fnv(s, h.len) != h.sum) return -1;
+    if (m != 0x07230203u || nvpc_fnv(s, h.len) != h.sum || !nvlw_spirv_ok(s, h.len)) return -1;
     memcpy(info, h.info, sizeof h.info); *spv = s; *spv_len = h.len;
     return 0;
 }
