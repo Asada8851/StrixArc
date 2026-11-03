@@ -117,6 +117,13 @@ if [ -e $G/gpucopy.pending ]; then
     echo "the last boot hung within a minute of turning SDMA copies on: SDMA copies off ($G/phxboot-gpucopy removed)"
     rm -f $G/gpucopy.pending $G/phxboot-gpucopy "$MARK"; sync; want_back gpucopy
 fi
+# KIQ SET_RESOURCES at bring-up ($G/phxboot-setres, round 79's F1 fix candidate): $G/setres.pending stays until this
+# boot's mark goes (through WindowServer's watch, or the bring-up's end without M2); a boot that hung before that turns it
+# off. Not autorestored: an experiment, put back by hand (sudo touch $G/phxboot-setres) or by the next round.
+if [ -e $G/setres.pending ]; then
+    echo "the last boot with KIQ SET_RESOURCES did not finish its bring-up and watch: SET_RESOURCES off ($G/phxboot-setres removed)"
+    rm -f $G/setres.pending $G/phxboot-setres "$MARK"; sync; REMOVED="$REMOVED setres"
+fi
 if [ -e $G/vcn.pending ]; then
     echo "the last boot hung within 20 s of bringing VCN up: VCN at boot off ($G/phxboot-vcn removed)"
     rm -f $G/vcn.pending $G/phxboot-vcn "$MARK"; sync; want_back vcn
@@ -143,12 +150,13 @@ touch "$MARK"; sync
 # An orderly shutdown (launchd's SIGTERM) is not a hang: drop the marks, so a reboot asked for during the bring-up or the
 # watches does not set the kill switch at the next boot (go.sh rebooted 23:23 mid-watch, 2026-10-26). A real hang or a
 # forced power-off sends nothing and leaves them.
-trap 'echo "$(date "+%T") shutdown: marks cleared"; rm -f "$MARK" $G/gpucopy.pending $G/hz120.pending $G/vcn.pending $G/watch.progress
+trap 'echo "$(date "+%T") shutdown: marks cleared"; rm -f "$MARK" $G/gpucopy.pending $G/hz120.pending $G/vcn.pending $G/setres.pending $G/watch.progress
       [ "$(radv_state)" = tried ] && radv_set new; sync; exit 0' TERM
 # a new RADV is on trial from here: WindowServer gets it with the arming below
 [ "$(radv_state)" = new ] && radv_set tried && echo "new RADV on trial this boot (kept once WindowServer is through its watch)"
 apps_only
-MC=1 CS=1 ADOPT=1 GFX=1 AG=1 bash $G/full.sh kiqsched | grep -E "^compute:|^gfx:|adopt"
+SR=""; if [ -e $G/phxboot-setres ]; then SR=1; touch $G/setres.pending; date +%s > $G/setres.boot; sync; echo "KIQ SET_RESOURCES at bring-up: on"; fi
+MC=1 CS=1 ADOPT=1 GFX=1 AG=1 SR=$SR bash $G/full.sh kiqsched | grep -E "^compute:|^gfx:|adopt|^kiq:"
 $G/phxctl/mesboot claim
 # no BO cache flushing per submit/wait (the GPU maps system memory snooped): 41 fps window drag instead of 13, and no
 # artifacts seen (2026-10-20)
@@ -247,7 +255,8 @@ if [ -e $G/phxboot-vcn ]; then
 fi
 autorestore
 [ -e $G/phxboot-m2 ] && nvram phxfb-boot=1 && echo "PhxAMDFB armed for the next boot"
-rm -f "$MARK"; sync
+[ -e $G/setres.pending ] && echo "KIQ SET_RESOURCES: this boot got through, it stays on"
+rm -f "$MARK" $G/setres.pending; sync
 echo "done $(date '+%T')"
 
 # A GPU hang leaves WindowServer waiting on a fence until watchdogd kills it, and every WindowServer after it hangs the

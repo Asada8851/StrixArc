@@ -46,7 +46,8 @@ EOF
     printf '#!/bin/bash\n[ "$1" = 15 ] && exit 1; exit 0\n' > sleep
     printf '#!/bin/bash\necho 0\n' > id
     chmod +x ./*
-    printf '#!/bin/bash\necho "compute: up"; echo "gfx: up"\n' > "$B/G/full.sh"
+    # full.sh: the step's environment logged; with SR=1 mesboot's SET_RESOURCES line among the step's output
+    printf '#!/bin/bash\necho "full.sh $1 SR=${SR:-}" >> %s/actions.log\n[ "${SR:-}" = 1 ] && echo "kiq: SET_RESOURCES (queue mask ~0, cleaner shader 0x80025b0000) done in 5 ms, rptr 11 of 11"\necho "compute: up"; echo "gfx: up"\n' "$B" > "$B/G/full.sh"
     cat > "$B/G/phxctl/mesboot" <<EOF
 #!/bin/bash
 echo "mesboot \$*" >> $B/actions.log
@@ -105,12 +106,26 @@ setup
 boot
 check "no RADV or VCN lines, no mesboot vcn" "! grep -qE 'RADV|VCN' $B/G/phxboot.log && ! grep -q 'mesboot vcn' $B/actions.log && grep -q '^done' $B/G/phxboot.log"
 
+echo "## S1. KIQ SET_RESOURCES on (phxboot-setres): passed to the bring-up, its line logged, kept after a good boot"
+setup; touch "$B/G/phxboot-setres"
+boot
+check "SR=1 to full.sh, the kiq line in phxboot.log, the boot's time noted, pending gone, switch kept" "grep -q 'full.sh kiqsched SR=1' $B/actions.log && grep -q '^kiq: SET_RESOURCES .* done' $B/G/phxboot.log && [ -s $B/G/setres.boot ] && grep -q 'SET_RESOURCES: this boot got through, it stays on' $B/G/phxboot.log && [ ! -e $B/G/setres.pending ] && [ -e $B/G/phxboot-setres ] && grep -q '^done' $B/G/phxboot.log"
+echo "## S2. the last boot with SET_RESOURCES hung (setres.pending and the mark left): off, no kill switch, bring-up without it"
+setup; touch "$B/G/phxboot-setres" "$B/G/setres.pending" "$B/db/phxboot.pending"
+boot
+check "switch removed, SR empty this boot, no kill switch, boot finished, not autorestored" "grep -q 'with KIQ SET_RESOURCES did not finish' $B/G/phxboot.log && [ ! -e $B/G/phxboot-setres ] && grep -q 'full.sh kiqsched SR=\$' $B/actions.log && [ ! -e $B/G/phxboot-off ] && grep -q '^done' $B/G/phxboot.log && ! grep -qx setres $B/G/autorestore.wanted 2>/dev/null"
+echo "## S3. switch off: as before this round"
+setup
+boot
+check "SR empty, no kiq line, no setres files" "grep -q 'full.sh kiqsched SR=\$' $B/actions.log && ! grep -q 'kiq:' $B/G/phxboot.log && ! ls $B/G/setres.* >/dev/null 2>&1"
+
 echo "## 6b. an orderly shutdown (SIGTERM) during the watch on the new RADV: on trial again at the next boot"
 setup; printf 'new\n%s\n' "$B/old.dylib" > "$B/G/radv.pending"
 printf '#!/bin/bash\n[ "$1" = 15 ] && exit 1\n[ "$1" = 5 ] && exec /usr/bin/sleep 1\nexit 0\n' > "$B/fake/sleep"
 PATH=$B/fake:$PATH bash "$B/phxboot.sh" & pb=$!
 for i in $(seq 1 50); do grep -q 'new RADV on trial' "$B/G/phxboot.log" 2>/dev/null && break; /usr/bin/sleep 0.1; done
 /usr/bin/sleep 1.5; kill -TERM $pb; wait $pb 2>/dev/null
+check "the shutdown trap clears setres.pending with the other marks" "grep -q 'vcn.pending \$G/setres.pending \$G/watch.progress' $B/phxboot.sh"
 check "trap: pending back to 'new', the backup line kept, the new RADV still installed" "grep -q 'shutdown: marks cleared' $B/G/phxboot.log && [ \"\$(head -1 $B/G/radv.pending)\" = new ] && [ \"\$(sed -n 2p $B/G/radv.pending)\" = $B/old.dylib ] && [ \"\$(radv_now)\" = 'new radv' ]"
 
 echo "## A1. autorestore: 120 Hz fails at boot -> back on for the next boot"

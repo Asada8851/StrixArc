@@ -114,6 +114,16 @@ fi
 # (phxboot brings VCN up at its end, after WindowServer's watch: judged only once its mark is gone)
 [ -e $G/phxboot-vcn ] && [ ! -e /var/db/phxboot.pending ] && ! ioreg -rc PhxBringup -d1 | grep -q '"phx-vcn" = 1' &&
     need_reboot "VCN at boot is on, VCN is not up this boot (/Users/Shared/gpu/logs/vcn-boot.txt)"
+# 5c. KIQ SET_RESOURCES at bring-up ($G/phxboot-setres, the F1 fix candidate): turned on once for a round whose folder
+# has the file SETRES; phxboot removes it after a boot that did not get through, and go.sh does not put it back that
+# round. phxboot writes the boot's time to $G/setres.boot when it sent it: another time means this boot ran without.
+if [ -f "$HERE/SETRES" ] && [ "$(cat $G/.setres-round 2>/dev/null)" != "$ROUND" ]; then
+    sudo touch $G/phxboot-setres && echo "$ROUND" | sudo tee $G/.setres-round >/dev/null
+    say "KIQ SET_RESOURCES at bring-up: on (sudo rm $G/phxboot-setres turns it off)"
+fi
+BOOTSEC=$(sysctl -n kern.boottime | sed -n 's/^{ sec = \([0-9]*\),.*/\1/p')
+[ -e $G/phxboot-setres ] && { s=$(cat $G/setres.boot 2>/dev/null || echo 0); [ "${s:-0}" -lt "${BOOTSEC:-0}" ]; } &&
+    need_reboot "KIQ SET_RESOURCES at bring-up is on, this boot's bring-up ran without it"
 HZNOW=$(ioreg -rc PhxAMDFB -d1 | sed -n 's/.*"PhxFBRefreshMilliHz" = \([0-9]*\).*/\1/p' | head -1)
 [ -e $G/phxboot-120 ] && [ "${HZNOW:-0}" != 120000 ] && need_reboot "120 Hz at boot is on, the panel runs at ${HZNOW:-?} mHz this boot"
 ioreg -rc NMXAccel -d0 | grep -q NMXAccel || need_reboot "the GPU is not up this boot (/var/log/phxboot.log: $(tail -1 /var/log/phxboot.log))"

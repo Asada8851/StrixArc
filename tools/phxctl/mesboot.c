@@ -15,6 +15,7 @@
 #include <signal.h>
 #include <time.h>
 #include "mes_v11_api_def.h"
+#include "kiq_pm4.h"
 
 #define UC_TYPE 0x4E34384Eu
 #define SEL_HELLO 0
@@ -139,6 +140,7 @@ static uint64_t fb_pa = 0x6A0000000ull;
 #define SCH_EOP  0x2513000ull
 #define TESTBUF  0x2520000ull
 #define MES_RES1 0x2590000ull            // MES resource_1: the cleaner shader fence page (SET_HW_RESOURCES_1)
+#define CLEANER_PG 0x25B0000ull          // the cleaner shader address SET_RESOURCES gives the CP: one s_endpgm (MESBOOT_SETRES)
 #define DUMMY_PG 0x2800000ull            // default/dummy page (Strix Point; Phoenix uses the Linux trace values); free: rings end below 0x2702000
 
 static int env_on(const char *n) { const char *v = getenv(n); return v && *v && *v != '0'; }
@@ -632,6 +634,34 @@ static void vm8_test(void)
    grbm_select(0, 0, 0, 0);
 }
 
+// F1 fix (round 79): KIQ SET_RESOURCES before any queue is mapped, as Linux does on GFX11 with MES
+// (amdgpu_gfx_mes_enable_kcq -> gfx11_kiq_set_resources, tools/phxctl/kiq_pm4.h). The cleaner shader it names is a page
+// of mesboot's own holding one s_endpgm: nothing asks the CP to run it (that is RUN_CLEANER_SHADER, Linux's enforce
+// isolation only), and if it ever ran, it would end at once. The KIQ is the one kiq_init_only started (MES pipe 1,
+// doorbell 0x18, ring empty); a scratch register write after the packet was to tell that the KIQ got through it.
+// Round 79 on the 880M: GPU VM faults since boot 0 (round 78: one at every VMID switch, thousands a session). The line
+// read "NOT DONE ... rptr 11 of 11": the KIQ read the whole ring, but the scratch write after the packet never landed -
+// the rptr is what says the packet went through. MESBOOT_SETRES=1 (phxboot with $G/phxboot-setres); off by default.
+static void kiq_setres(void)
+{
+   for (int i = 0; i < 1024; i++) vw(CLEANER_PG + i * 4, i ? 0 : KIQ_S_ENDPGM);
+   uint32_t p[KIQ_SET_RESOURCES_DW];
+   kiq_set_resources(p, ~0ull, MC(CLEANER_PG));
+   uint32_t w = 0;
+   for (int i = 0; i < KIQ_SET_RESOURCES_DW; i++) vw(KIQ_RING + w++ * 4, p[i]);
+   wr(SEG1(0x2040), 0xCAFEDEAD);
+   vw(KIQ_RING + w++ * 4, 0xC0017900); vw(KIQ_RING + w++ * 4, 0x40); vw(KIQ_RING + w++ * 4, 0x5E7E5000);   // scratch0
+   vw(KIQ_WB + 16, w); vw(KIQ_WB + 20, 0);
+   db(0x18 * 4, w);
+   int ms = 0;
+   for (; ms < 500 && rd(SEG1(0x2040)) != 0x5E7E5000; ms += 5) usleep(5000);
+   grbm_select(3, 1, 0, 0);
+   const uint32_t rptr = rd(SEG0(0x1fb3));
+   grbm_select(0, 0, 0, 0);
+   printf("kiq: SET_RESOURCES (queue mask ~0, cleaner shader 0x%llx) %s in %d ms, rptr %u of %u\n",
+          (unsigned long long)MC(CLEANER_PG), rd(SEG1(0x2040)) == 0x5E7E5000 ? "done" : "NOT DONE", ms, rptr, w);
+}
+
 static void sched_test(void)
 {
    sched_init();
@@ -699,6 +729,7 @@ static void sched_test(void)
       m.change_config.option.bits.limit_single_process = 0;
       mes_submit(&m, sizeof(m), offsetof(union MESAPI__MISC, api_status), "MISC CHANGE_CONFIG(limit_single_process=0)");
    }
+   if (env_on("MESBOOT_SETRES")) kiq_setres();
    if (env_on("MESBOOT_CS")) compute_via_mes();
    if (env_on("MESBOOT_GFX")) gfx_via_mes();
 }
