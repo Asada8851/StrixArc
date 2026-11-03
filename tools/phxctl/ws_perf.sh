@@ -145,6 +145,7 @@ if [ -s "$T/plugin-stats.log" ] && grep -q '| gpu [0-9]' "$T/plugin-stats.log"; 
     sed -n 's/^pid [0-9]* NVMTL: stats10 \([0-9:]*\) .*| \(gpu [0-9]* busy.*\)$/   \1 \2/p' "$T/plugin-stats.log" | tee -a "$LOG"
 fi
 say "== read-only host imports so far (PhxBringup 45+): $(sysctl -n debug.phxhost_ro_imports 2>/dev/null || echo '?')"
+say "== GC hub protection faults (PhxBringup 48+, status 0 = none since boot): $(sysctl -n debug.phxvm_fault 2>/dev/null || echo '? (PhxBringup before 48)')"
 # W2b: does WindowServer's Mesa shader disk cache fill, and does it outlive a boot? The plugin's line at start names the
 # directory and the ids (Mesa leaves the cache off when the effective ids differ from the real ones)
 MC=$(grep -a "^pid ${WS:-x} NVMTL: vk: WindowServer has no writable HOME" "$PLOG" 2>/dev/null | tail -1 | sed -n 's/.*Mesa shader disk cache at //p')
@@ -153,6 +154,8 @@ if [ -n "$MC" ]; then
     say "== WindowServer's Mesa shader cache: $MC"
     say "   $(sudo find "$MD" -type f 2>/dev/null | wc -l | tr -d ' ') files, $(sudo du -sk "$MD" 2>/dev/null | cut -f1) KB, of them written since boot: $(sudo find "$MD" -type f -mmin -$UPNOW 2>/dev/null | wc -l | tr -d ' '); in it: $(sudo ls "$MD" 2>/dev/null | head -5 | tr '\n' ' ')"
 else say "== WindowServer's Mesa shader cache: no line from the plugin for pid ${WS:-?} in $PLOG"; fi
+# W4: who waits for each composite - PhxAccel's swap (the marks reach it) or WindowServer itself
+say "== WindowServer frame completion: $(grep -a "^pid ${WS:-x} NVMTL: WindowServer frame completion:" "$PLOG" 2>/dev/null | tail -1 | sed 's/.*frame completion: //' | grep . || echo 'no line from the plugin (WindowServer waits for each composite itself)')"
 # W2b: the plugin's own caches in WindowServer - what its start loaded, and what is on disk now
 say "== WindowServer's pipeline and lowering caches (W2b)"
 grep -a "^pid ${WS:-x} NVMTL: \(pcache\|lowering cache\):" "$PLOG" 2>/dev/null | sed 's/^pid [0-9]* NVMTL: /   /' | tail -6 | tee -a "$LOG"
