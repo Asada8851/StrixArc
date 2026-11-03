@@ -17,7 +17,10 @@ cd "$B/fake"
 cat > sysctl <<EOF
 #!/bin/bash
 ms=\$(( (\$(date +%s%N) - $T0) / 1000000 ))
+[ "\$1" = -w ] && { echo "sysctl -w \$2" >> $B/actions.log; [ "\$2" = debug.phxvm_fault_hunt=1 ] && { [ -n "\${FAKE_HUNT_FAIL:-}" ] && { echo "sysctl: debug.phxvm_fault_hunt: Operation not permitted" >&2; exit 1; }; touch $B/hunted; }; exit 0; }
 case "\$2" in
+  debug.phxvm_fault_sync) [ -n "\${FAKE_NO51:-}" ] && exit 1; echo 0;;
+  debug.phxvm_fault_hunt) [ -e $B/hunted ] || { echo 'no hunt run since boot'; exit 0; }; printf 'hunt: page 0x12b0a5788 (va 0x12b0a5788000) in the carve-out 0x0..0xe0000000 (TMR known): 3584 MiB scanned (3584 MiB cached) in 2100 ms\nhits: 1 (as an address 1, in 256-byte units 0, as a page number 0)\nnear (an address in the same 16 MiB), by 256 MiB of the carve-out:\nhit 0x002575100 address | 0 0 [88000 12b0a57] 0 0 0 0\n';;
   debug.nvaccel_iop_ok|debug.phxscanout_copies|debug.nvaccel_iop_gpu_copies|debug.nvaccel_iop_gap1) echo \$(( ms * 120 / 1000 ));;
   debug.phxfb_vbl_n) echo \$(( ms * 124 / 1000 ));;
   debug.phxscanout_us_sum) echo \$(( ms * 120 / 1000 * 2800 ));;
@@ -26,6 +29,8 @@ case "\$2" in
   debug.nvaccel_iop_copy_us_max) echo 7444;;
   debug.nvaccel_iop_vsync|debug.nvaccel_iop_gpucopy) echo 1;;
   debug.phxscanout_state) echo on;;
+  debug.phxvm_faults) printf 'GPU VM faults since boot: 2 (status now 0x00000000); the last 2 below\nexact mode (debug.phxvm_fault_sync): 900 gfx submissions waited for, 210 with a fault, 0 not done in 20 ms\n  VMID  VMID-changed  queue-idle  submissions  faulted\n     8            no         yes          700      200\n#1 +12.000001 s at submit: status 0x00000d33 = CPG (cid 6) read VMID 0\n#2 +40.000002 s at wait: status 0x00000d33 = CPG (cid 6) read VMID 0\n';;
+  debug.phxvm_fault_dump) printf 'F1DP-fake';;
   kern.boottime) [ -n "\${FAKE_BOOT_AGO:-}" ] && echo "{ sec = \$(( \$(date +%s) - FAKE_BOOT_AGO )), usec = 0 } Sat Nov  1 12:00:00 2026";;
   *) echo 0;;
 esac
@@ -45,13 +50,18 @@ case "\$1" in sample) f=""; while [ \$# -gt 0 ]; do [ "\$1" = -file ] && f=\$2; 
 "\$@"
 EOF
 printf '#!/bin/bash\necho "open $*" >> %s/actions.log\n' "$B" > open
+# osascript: logged; Finder's window minimized while uiauto's Cmd-M state file is there, "reopen" brings it back
+printf '#!/bin/bash\necho "osascript $*" >> %s/actions.log\n[ -n "${FAKE_OSA_FAIL:-}" ] && { echo "execution error: Not authorized to send Apple events to Finder. (-1743)" >&2; exit 1; }\ncase "$*" in *AXMinimized*) [ -e %s/minimized ] && echo "false, true" || echo "false, false";; *reopen*) rm -f %s/minimized;; esac; exit 0\n' "$B" "$B" "$B" > osascript
 printf '#!/bin/bash\necho "afplay $*" >> %s/actions.log\n' "$B" > afplay
 printf '#!/bin/bash\necho "      Resolution: 3072 x 1920"\n' > system_profiler
 printf '#!/bin/bash\necho 15.8.1\n' > sw_vers
-printf '#!/bin/bash\ncase "$*" in *WindowServer*) echo %s; exit 0;; esac; exit 1\n' "$WSPID" > pgrep
+printf '#!/bin/bash\ncase "$*" in *WindowServer*|*Dock*) echo %s; exit 0;; esac; exit 1\n' "$WSPID" > pgrep
 chmod +x ./*
 printf '#!/bin/bash\necho "fpsanim: %s moves" "$1"; sleep "$1"\n' > "$B/home/gpu/metal/fpsanim"; chmod +x "$B/home/gpu/metal/fpsanim"
 cp "$R/tools/phxctl/ws_perf.sh" "$B/stick/nullarc/gpu/"
+# uiauto's stand-in: events allowed unless FAKE_UI_DENY, the pointer at 640,400, clicks and keys logged
+printf '#!/bin/bash\ncase "$1" in check) [ -n "${FAKE_UI_DENY:-}" ] && { echo "uiauto: NOT allowed"; exit 1; }; echo "uiauto: events allowed";;\n  pos) echo "640 400";; *) echo "uiauto $*" >> %s/actions.log; [ "$*" = "key 46 cmd" ] && touch %s/minimized;; esac\n' "$B" "$B" > "$B/stick/nullarc/gpu/uiauto"
+mkdir -p "$B/home/gpu"; echo "640 400" > "$B/home/gpu/launchpad_folder.pos"
 gcc -std=gnu11 -w -I"$R/tools/bench/include" -I"$R/src/phxbringup" -I"$R/src/amd" "$R/tools/hostimport_probe/hostimport_probe.c" \
     "$R/tools/bench/phxmock.c" -o "$B/stick/nullarc/gpu/hostimport_probe"
 # WindowServer's plugin log (/tmp/nvmtl.log on the Mac): a stand-in that an instrumented plugin keeps writing to
@@ -61,16 +71,24 @@ echo "pid $WSPID NVMTL: pcache: ON - $B/mesacache/nvmtl-pcache-WindowServer.bin,
 echo "pid $WSPID NVMTL: lowering cache: on disk (plugin 1662808.1793000000)" >> "$PL"
 echo "pid $WSPID NVMTL: WindowServer frame completion: the swap waits in NVAccel (no composite wait here)" >> "$PL"
 ( while sleep 2; do echo "pid 156 NVMTL: stats10 $(date +%T) 10.0s | fc req 3 1ms: memo 3 disk 0 0ms miss 0 0ms bypass 0 | syncin 120 2400KB | gpu 1200 busy 3100ms (31%) max 9.2ms over8ms 4 | queue avg 0.40ms max 6.1ms | seen after avg 0.20ms | fence waits main 3 5ms other 900 2400ms" >> "$PL"; done ) & STATSPID=$!
-printf '#!/bin/bash\necho "[fake nullarc_logs] tag=$1 files: $(shift; for f; do [ -f "$f" ] && echo -n "$(basename $f) "; done)"\n' > "$B/stick/nullarc/gpu/nullarc_logs.sh"
+# nullarc_logs' stand-in: the files into a folder of their own, its path on the last line as the real one prints it
+printf '#!/bin/bash\nd=%s/saved/$(date +%%s%%N)-$1; shift; mkdir -p "$d"; for f; do [ -f "$f" ] && cp "$f" "$d/"; done\necho "logs: $d"\n' "$B" > "$B/stick/nullarc/gpu/nullarc_logs.sh"
 cd "$R"
 : > "$B/actions.log"
 WS_PLUGIN_LOG=$PL HOME=$B/home PATH=$B/fake:$PATH setsid bash "$B/stick/nullarc/gpu/ws_perf.sh" < /dev/null > "$B/out.txt" 2>&1
 grep -E '^--|^   (frames|display|Window|profile|gaps)|^==|^   [a-z-]+ +fps' "$B/out.txt" | head -60
-check "4 automatic scenarios measured (the vplay ones skipped: no vplay here)" "[ \$(grep -c '^-- ' $B/out.txt) = 4 ] && grep -q 'no /usr/local/bin/vplay' $B/out.txt"
+L=$(sed -n 's/^logs: //p' "$B/out.txt" | tail -1)
+check "7 automatic scenarios measured, F1c exact mode the last (the vplay ones skipped: no vplay here)" "[ \$(grep -c '^-- ' $B/out.txt) = 7 ] && grep -q '^-- f1-exact (10 s' $B/out.txt && grep -q 'no /usr/local/bin/vplay' $B/out.txt"
+check "F1c: exact mode switched on for 12 s and off again, its tallies shown" "grep -q 'sysctl -w debug.phxvm_fault_sync=12' $B/actions.log && grep -q 'sysctl -w debug.phxvm_fault_sync=0' $B/actions.log && grep -q '^   exact mode (debug.phxvm_fault_sync): 900 gfx' $B/out.txt && grep -qE '^ +8 +no +yes +700 +200' $B/out.txt"
+check "F1c: the hunt run after the logs were saved, written next to them with its start and end, result shown" "grep -q '^== F1c hunt: hits: 1 (as an address 1' $B/out.txt && grep -q '^== all done: the window may be closed' $B/out.txt && grep -q '^hunt started' '$L/gpu-fault-hunt.txt' && grep -q '^hit 0x002575100 address' '$L/gpu-fault-hunt.txt' && grep -q '^hunt ended' '$L/gpu-fault-hunt.txt'"
 check "fps near 120, pipe 2.80 ms per frame" "grep -A1 '^-- idle' $B/out.txt | grep -qE 'frames: [0-9]+ = 1(1[5-9]|2[0-5])\.[0-9] fps' && grep -q 'SDMA copy+flip 2.80 ms/frame' $B/out.txt"
-check "profiles taken where asked (fpsanim, missioncontrol, launchpad)" "[ \$(grep -c 'profile: sample-ws-' $B/out.txt) = 3 ]"
-check "Mission Control and Launchpad toggled 3 times each" "[ \$(grep -c \"open -a Mission Control\" $B/actions.log) = 6 ] && [ \$(grep -c 'open -a Launchpad' $B/actions.log) = 6 ]"
-check "no terminal: the manual part skipped with its message, summary written, logs saved" "grep -q 'your part skipped' $B/out.txt && grep -q '== summary' $B/out.txt && grep -q 'fake nullarc_logs\\] tag=wsperf .*summary.log' $B/out.txt"
+check "profiles taken where asked (fpsanim, missioncontrol, launchpad, launchpad-folder, minimize)" "[ \$(grep -c 'profile: sample-ws-' $B/out.txt) = 5 ]"
+check "Mission Control toggled 3 times; Launchpad 3 times plus 3 for the folder" "[ \$(grep -c \"open -a Mission Control\" $B/actions.log) = 6 ] && [ \$(grep -c 'open -a Launchpad' $B/actions.log) = 9 ]"
+check "the folder: clicked at the calibrated point 3 times, Escape twice each" "[ \$(grep -c 'uiauto click 640 400' $B/actions.log) = 3 ] && [ \$(grep -c 'uiauto key 53' $B/actions.log) = 6 ]"
+check "minimize: a Finder window, Cmd-M and Finder's reopen 3 times, closed" "[ \$(grep -c 'uiauto key 46 cmd' $B/actions.log) = 3 ] && [ \$(grep -c 'osascript.*reopen' $B/actions.log) = 3 ] && grep -q 'osascript.*make new Finder window' $B/actions.log && grep -q 'osascript.*close window 1' $B/actions.log"
+check "Launchpad and minimize scenarios also profile the Dock" "[ \$(grep -c 'Dock profile: sample-dock-' $B/out.txt) = 3 ] && grep -q 'Dock profile: sample-dock-launchpad-folder.log' $B/out.txt"
+check "GPU VM faults: the count and the faults shown, report and snapshot to the logs" "grep -q 'GPU VM faults since boot: 2' $B/out.txt && grep -q '#2 +40.000002 s at wait' $B/out.txt && [ -s '$L/gpu-faults.log' ] && [ -s '$L/gpu-fault-dump.bin' ]"
+check "no terminal: the manual part skipped with its message, summary written, logs saved" "grep -q 'your part skipped' $B/out.txt && grep -q '== summary' $B/out.txt && case '$L' in *-wsperf) [ -s '$L/summary.log' ];; *) false;; esac"
 check "probe ran first: 10 cases taken, the unaligned one refused" "[ \$(grep -c -- '-> taken' $B/out.txt) = 10 ] && grep -q '1 case(s) refused' $B/out.txt"
 check "the plugin's stats10 lines collected from the run only" "grep -q '^== the plugin in WindowServer' $B/out.txt && [ \$(grep -c '   stats10' $B/out.txt) -ge 10 ]"
 check "WindowServer's Mesa cache: the plugin's line found, its files counted" "grep -q \"Mesa shader cache: $B/mesacache (uid 88 euid 88\" $B/out.txt && grep -qE '^   2 files, [0-9]+ KB, of them written since boot: 2; in it: mesa_shader_cache' $B/out.txt"
@@ -82,6 +100,22 @@ echo "## booted 9 min 50 s ago: waits ~10 s for the 10 min, then measures (autom
 t0=$(date +%s)
 FAKE_BOOT_AGO=590 WS_PLUGIN_LOG=$PL HOME=$B/home PATH=$B/fake:$PATH script -q -c "bash $B/stick/nullarc/gpu/ws_perf.sh auto" /dev/null < /dev/null > "$B/out3.txt" 2>&1
 check "auto mode does not wait (no Enter to read there)" "! grep -aq 'waiting until 10 min' $B/out3.txt && grep -aq '^-- idle' $B/out3.txt"
+FAKE_UI_DENY=1 WS_PLUGIN_LOG=$PL HOME=$B/home PATH=$B/fake:$PATH bash "$B/stick/nullarc/gpu/ws_perf.sh" auto < /dev/null > "$B/out6.txt" 2>&1
+check "no permission for events: the folder and minimize scenarios skipped with their reason, the rest measured" "grep -q 'launchpad-folder skipped' $B/out6.txt && grep -q 'minimize skipped' $B/out6.txt && grep -q '^-- launchpad (' $B/out6.txt"
+FAKE_NO51=1 WS_PLUGIN_LOG=$PL HOME=$B/home PATH=$B/fake:$PATH bash "$B/stick/nullarc/gpu/ws_perf.sh" auto < /dev/null > "$B/out9.txt" 2>&1
+FAKE_HUNT_FAIL=1 WS_PLUGIN_LOG=$PL HOME=$B/home PATH=$B/fake:$PATH bash "$B/stick/nullarc/gpu/ws_perf.sh" auto < /dev/null > "$B/out10.txt" 2>&1
+L10=$(sed -n 's/^logs: //p' "$B/out10.txt" | tail -1)
+check "F1c: a hunt that cannot start leaves its reason in the file" "grep -q 'hunt failed: sudo -n sysctl -w debug.phxvm_fault_hunt=1: sysctl: debug.phxvm_fault_hunt: Operation not permitted' '$L10/gpu-fault-hunt.txt' && grep -q '^hunt ended' '$L10/gpu-fault-hunt.txt'"
+check "PhxBringup before 51: no exact mode, no hunt, the rest as before" "! grep -q '^-- f1-exact' $B/out9.txt && ! grep -q 'F1c hunt' $B/out9.txt && grep -q '^-- minimize' $B/out9.txt"
+: > "$B/actions.log"
+FAKE_OSA_FAIL=1 WS_PLUGIN_LOG=$PL HOME=$B/home PATH=$B/fake:$PATH bash "$B/stick/nullarc/gpu/ws_perf.sh" auto < /dev/null > "$B/out8.txt" 2>&1
+check "Finder not allowed: the minimize scenario says its command failed, and why; no Cmd-M sent (it would hit Terminal)" "grep -A6 '^-- minimize' $B/out8.txt | grep -q \"!! the scenario's command failed: execution error: Not authorized\" && ! grep -q 'uiauto key 46' $B/actions.log"
+echo "## calibrate: Enter typed while Terminal has the keyboard, then Launchpad, a 6 s countdown, the place saved, closed"
+: > "$B/actions.log"; rm -rf "$B/home3"
+( sleep 4; printf '\n' ) | WS_PLUGIN_LOG=$PL HOME=$B/home3 PATH=$B/fake:$PATH timeout 60 script -q -c "bash $B/stick/nullarc/gpu/ws_perf.sh calibrate" /dev/null > "$B/out7.txt" 2>&1
+check "calibrate: the minimize script tried once and reported" "grep -aq 'minimize: a Finder window went to the Dock and back' $B/out7.txt"
+check "calibrate: position saved, Launchpad opened and closed, 6 ticks, no scenario run" "[ \"\$(cat $B/home3/gpu/launchpad_folder.pos 2>/dev/null)\" = '640 400' ] && [ \$(grep -c 'open -a Launchpad' $B/actions.log) = 2 ] && [ \$(grep -c 'Tink' $B/actions.log) = 6 ] && grep -q 'Hero' $B/actions.log && ! grep -aq '^-- idle' $B/out7.txt"
+check "calibrate: Launchpad opened only after the Enter (the key went to Terminal)" "grep -aq 'press Enter: Launchpad opens' $B/out7.txt && [ \"\$(grep -m1 -n 'Glass' $B/actions.log | cut -d: -f1)\" -gt \"\$(grep -m1 -n 'open -a Launchpad' $B/actions.log | cut -d: -f1)\" ]"
 FAKE_BOOT_AGO=590 WS_PLUGIN_LOG=$PL HOME=$B/home PATH=$B/fake:$PATH timeout 60 script -q -c "bash $B/stick/nullarc/gpu/ws_perf.sh" /dev/null < <(sleep 40; printf '\n\n\n') > "$B/out4.txt" 2>&1
 check "full mode: waited for the 10 min, then started by itself" "grep -aq 'waiting until 10 min after boot' $B/out4.txt && grep -aq 'starts in 0:0' $B/out4.txt && grep -aq '^-- idle' $B/out4.txt && ! grep -aq 'measured [0-9] min after boot' $B/out4.txt"
 
@@ -92,10 +126,10 @@ echo "## the manual part, under a pseudo-terminal, three Enters typed"
 grep -aE '^-- |^>>|phase over|GO' "$B/out2.txt" | tr -d '\r' | head -20
 check "three 30 s phases measured, each with a profile from second 10" "[ \$(grep -ac '^-- \(drag-windows\|launchpad-folders\|free\) (30 s' $B/out2.txt) = 3 ] && [ \$(grep -ac 'profile: sample-ws-\(drag-windows\|launchpad-folders\|free\)' $B/out2.txt) = 3 ]"
 check "sounds: countdown, start and end of each phase" "[ \$(grep -c 'Tink' $B/actions.log) = 9 ] && [ \$(grep -c 'Glass' $B/actions.log) = 3 ] && [ \$(grep -c 'Hero' $B/actions.log) = 3 ]"
-echo "## quick: booted 9 min 50 s ago, no wait; idle, fpsanim, Mission Control, then one phase (one Enter typed)"
-( sleep 45; printf '\n'; sleep 45 ) |
-    FAKE_BOOT_AGO=590 WS_PLUGIN_LOG=$PL HOME=$B/home PATH=$B/fake:$PATH timeout 150 script -q -c "bash $B/stick/nullarc/gpu/ws_perf.sh quick" /dev/null > "$B/out5.txt" 2>&1
-check "quick: no wait, 3 automatic scenarios, 1 phase of 30 s, done" "! grep -aq 'waiting until 10 min' $B/out5.txt && [ \$(grep -ac '^-- \(idle\|fpsanim\|missioncontrol\) (' $B/out5.txt) = 3 ] && ! grep -aq '^-- launchpad' $B/out5.txt && [ \$(grep -ac '^-- [a-z-]* (30 s' $B/out5.txt) = 1 ] && grep -aq '== done' $B/out5.txt"
+echo "## quick: booted 9 min 50 s ago, no wait; 6 automatic scenarios, then one phase (one Enter typed)"
+( sleep 80; printf '\n'; sleep 50 ) |
+    FAKE_BOOT_AGO=590 WS_PLUGIN_LOG=$PL HOME=$B/home PATH=$B/fake:$PATH timeout 220 script -q -c "bash $B/stick/nullarc/gpu/ws_perf.sh quick" /dev/null > "$B/out5.txt" 2>&1
+check "quick: no wait, 7 automatic scenarios, 1 phase of 30 s, done" "! grep -aq 'waiting until 10 min' $B/out5.txt && [ \$(grep -ac '^-- \(idle\|fpsanim\|missioncontrol\|launchpad\|launchpad-folder\|minimize\|f1-exact\) (' $B/out5.txt) = 7 ] && [ \$(grep -ac '^-- [a-z0-9-]* (30 s' $B/out5.txt) = 1 ] && grep -aq '== done' $B/out5.txt"
 kill $WSPID $STATSPID 2>/dev/null
 echo "ws_perf_bench: $([ $fails = 0 ] && echo PASS || echo "FAILED ($fails)")"
 exit $fails

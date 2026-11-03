@@ -13,9 +13,16 @@
 # from WindowServer's plugin log (an instrumented NVMTLDriver writes them; scenarios carry their clock time to match).
 # Run: bash gpu/ws_perf.sh (go.sh does)  ->  logs on the USB stick (nullarc_logs/<time>-wsperf)
 #      bash gpu/ws_perf.sh auto   only the automatic part
-#      bash gpu/ws_perf.sh quick  ~2 min: no wait after boot, idle / fpsanim / Mission Control, then one 30 s phase of
-#                                 yours (drag windows, open what stutters) - the caches persist now (W2b), so the
-#                                 10-minute wait is no longer needed for a fair number
+#      bash gpu/ws_perf.sh quick  ~3 min: no wait after boot, idle / fpsanim / Mission Control / Launchpad / a Launchpad
+#                                 folder / minimizing a window, then one 30 s phase of yours
+#      bash gpu/ws_perf.sh calibrate   once: where the Launchpad folder is (Enter, then hover it for 6 s), and the permissions the
+#                                 automatic folder and minimize scenarios need (macOS asks: Accessibility, Finder)
+# The scenarios the user found slow (2026-11-03): opening a folder in Launchpad (uiauto clicks the calibrated point, then
+# Escape twice) and minimizing a window to the Dock and back (a Finder window: Cmd-M through uiauto, back through
+# Finder's reopen - round 77 showed AppleScript's "collapsed" moves nothing on macOS 15). At the end: PhxBringup 49's
+# GPU VM fault report and the first fault's snapshot, into the logs; with PhxBringup 51 (F1c) also 10 s of its exact
+# mode (every gfx submission waited for: slow on purpose, a diagnostic, not a measurement) and the carve-out hunt for
+# the faulting address.
 set -u
 [ "$(id -u)" != 0 ] || { echo "run it without sudo (it asks for the password itself, for sample)"; exit 1; }
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -25,7 +32,27 @@ LOGS=~/gpu/nullarc_logs.sh; [ -f "$HERE/nullarc_logs.sh" ] && LOGS="$HERE/nullar
 ANIM=~/gpu/metal/fpsanim; [ -x "$HERE/../metal/fpsanim" ] && ANIM=$(cd "$HERE/../metal" && pwd)/fpsanim
 T=$(mktemp -d /tmp/wsperf.XXXXXX)
 say() { echo "$*" | tee -a "$LOG"; }
-finish() { bash "$LOGS" wsperf "$LOG" "$T"/*.log | tail -1 | tee -a "$LOG"; rm -rf "$T"; }
+finish() {
+    local line d=""
+    line=$(bash "$LOGS" wsperf "$LOG" "$T"/*.log "$T"/*.bin | tail -1)
+    echo "$line" | tee -a "$LOG"
+    case $line in "logs: "*) d=${line#logs: };; esac
+    # F1c (PhxBringup 51+): the hunt reads all of the carve-out below the TMR - only once everything else is on the stick.
+    # Its file is started before it runs and says how it ended (round 78 left none and nothing told why); closing the
+    # window or Ctrl-C no longer cuts it short.
+    if [ -n "$d" ] && [ -d "$d" ] && sysctl -n debug.phxvm_fault_sync >/dev/null 2>&1; then
+        local h="$d/gpu-fault-hunt.txt" e
+        echo "== F1c hunt: searching the GPU's memory for the faulting address (up to 90 s) - do not close this window"
+        trap '' HUP INT
+        echo "hunt started $(date '+%T')" > "$h"; sync
+        if e=$(sudo -n sysctl -w debug.phxvm_fault_hunt=1 2>&1 >/dev/null); then sysctl -n debug.phxvm_fault_hunt >> "$h" 2>&1
+        else echo "hunt failed: sudo -n sysctl -w debug.phxvm_fault_hunt=1: ${e:-no message}" >> "$h"; fi
+        echo "hunt ended $(date '+%T')" >> "$h"; sync
+        echo "== F1c hunt: $(sed -n 3p "$h" | cut -c1-160)"
+        echo "== all done: the window may be closed"
+    fi
+    rm -rf "$T"
+}
 trap finish EXIT
 ioreg -rc PhxAMDFB -d0 | grep -q PhxAMDFB || { say "STOP: PhxAMDFB does not have the panel on this boot (not an M2 boot)"; exit 1; }
 sudo -v || exit 1
@@ -53,6 +80,10 @@ measure() {
     a=$(snap); w0=$(cputime "$WS"); m0=$(sysctl -n debug.nvaccel_iop_copy_us_max 2>/dev/null || echo 0)
     if [ "$prof" != 0 ] && [ -n "$WS" ]; then
         ( [ "$prof" = 2 ] && sleep 10; sudo -n sample "$WS" 5 -file "$T/sample-ws-$tag.log" >/dev/null 2>&1 ) & sp=$!
+        # Launchpad is drawn by the Dock: its scenarios profile the Dock too (round 76: 8-11 fps there with WindowServer
+        # mostly idle)
+        case $tag in launchpad*|minimize) dk=$(pgrep -x Dock | head -1)
+            [ -n "$dk" ] && { sudo -n sample "$dk" 5 -file "$T/sample-dock-$tag.log" >/dev/null 2>&1 & sp="$sp $!"; } ;; esac
     fi
     f0=$(sysctl -n debug.nvaccel_iop_ok 2>/dev/null || echo 0)
     for i in $(seq 1 "$s"); do
@@ -70,6 +101,9 @@ measure() {
     say "   display pipe: SDMA copy+flip $(avg $D_phxscanout_us_sum $D_phxscanout_copies) ms/frame, of it waiting for the GPU $(avg $D_phxscanout_gpuwait_us $D_phxscanout_copies) ms (late $D_phxscanout_gpulate); dropped busy $D_nvaccel_iop_gpu_busy (still drawn $D_phxscanout_moving), refused $D_nvaccel_iop_gpu_fail, skipped $D_nvaccel_iop_copy_skip"
     say "   WindowServer: CPU $(awk -v a=${w0:-0} -v b=${w1:-0} -v s=$s 'BEGIN { printf "%.0f", (b - a) / s * 100 }') % of a core, composite waits $D_nvaccel_surface_gpu_waits (timeouts $D_nvaccel_surface_gpu_timeouts); MMHUB flushes $D_phxvcn_sem_miss"
     [ "$m1" -gt "$m0" ] && say "   !! a frame copy took $(( m1 / 1000 )) ms (the slowest since boot)"
+    [ -s "$T/sample-dock-$tag.log" ] && say "   Dock profile: sample-dock-$tag.log"
+    grep -qiE 'execution error|not allowed|not authori|error' "$T/cmd-$tag.log" 2>/dev/null &&
+        say "   !! the scenario's command failed: $(grep -iE 'error|not allowed|not authori' "$T/cmd-$tag.log" | head -1 | cut -c1-160)"
     [ "$prof" != 0 ] && [ -s "$T/sample-ws-$tag.log" ] && say "   profile: sample-ws-$tag.log ($(sed -n '/^Sort by top of stack/,/^Binary/p' "$T/sample-ws-$tag.log" | grep -E '\(in ' | grep -vE 'cvwait|semaphore_|workq|mach_msg2_trap|__semwait|kevent' | head -3 | sed 's/^ *//; s/  */ /g' | cut -c1-60 | tr '\n' ';'))"
     echo "$tag fps=$(avg $fr $s 1 %.1f) ws_cpu=$(awk -v a=${w0:-0} -v b=${w1:-0} -v s=$s 'BEGIN { printf "%.0f", (b - a) / s * 100 }') pipe_ms=$(avg $D_phxscanout_us_sum $D_phxscanout_copies) gaps=$D_nvaccel_iop_gap1/$D_nvaccel_iop_gap2/$D_nvaccel_iop_gap3/$D_nvaccel_iop_gap4" >> "$T/summary.log"
 }
@@ -79,6 +113,41 @@ say "   panel: $(system_profiler SPDisplaysDataType 2>/dev/null | sed -n 's/^ *R
 say "   settings: vsync $(sysctl -n debug.nvaccel_iop_vsync 2>/dev/null), gpucopy $(sysctl -n debug.nvaccel_iop_gpucopy 2>/dev/null) ($(sysctl -n debug.phxscanout_state 2>/dev/null)), VCN held $(ioreg -rc PhxBringup -d1 | grep -q '"phx-vcn" = 1' && echo yes || echo no), WindowServer pid ${WS:-?}"
 say "   uptime $(uptime | sed 's/.*up \([^,]*\),.*/\1/'), WindowServer CPU since start $(cputime "$WS") s; read-only host imports so far $(sysctl -n debug.phxhost_ro_imports 2>/dev/null || echo '? (PhxBringup before 45)')"
 
+# uiauto (the input events of the Launchpad folder scenario), run from a copy like the probe
+UI=""; for u in "$HERE/uiauto" "$HERE/../metal/uiauto"; do [ -f "$u" ] && { cp "$u" "$T/uiauto" && chmod +x "$T/uiauto" &&
+    xattr -d com.apple.quarantine "$T/uiauto" 2>/dev/null; UI=$T/uiauto; break; }; done
+POS=~/gpu/launchpad_folder.pos
+# a Finder window to the Dock and back, <n> times: Cmd-M (uiauto), then Finder's reopen, which brings back its minimized
+# window as a click on its Dock icon does. No Cmd-M when Finder could not be brought to the front (it would hit Terminal)
+FINDER="osascript -e 'tell application \"Finder\"' -e 'make new Finder window' -e 'activate' -e 'end tell'"
+minimize_cmd() {
+    echo "$FINDER || exit 1; sleep 1.2; for i in \$(seq $1); do '$UI' key 46 cmd; sleep 1.6; osascript -e 'tell application \"Finder\"' -e 'reopen' -e 'activate' -e 'end tell'; sleep 1.6; done; osascript -e 'tell application \"Finder\" to close window 1'"
+}
+# how many of Finder's windows are minimized now (System Events: macOS asks once to let Terminal control it). Counted
+# over every window: round 78's calibrate asked "window 1" and got another, unminimized window (false, false) while the
+# scenario itself did move a window (40 fps against round 77's 1.7)
+minimized() { osascript -e 'tell application "System Events" to get value of attribute "AXMinimized" of every window of process "Finder"' 2>&1 |
+              tr ',' '\n' | grep -c true; }
+if [ "${1:-}" = calibrate ]; then
+    [ -n "$UI" ] || { say "STOP: no uiauto next to this script"; exit 1; }
+    "$UI" check | tee -a "$LOG"
+    # the minimize scenario once, checked: macOS asks to let Terminal control Finder and System Events the first time
+    m0=$(minimized); bash -c "$FINDER" >/dev/null 2>&1; sleep 1.2; "$UI" key 46 cmd; sleep 1.6; m1=$(minimized)
+    osascript -e 'tell application "Finder"' -e 'reopen' -e 'activate' -e 'end tell' >/dev/null 2>&1; sleep 1.6; m2=$(minimized)
+    osascript -e 'tell application "Finder" to close window 1' >/dev/null 2>&1
+    if [ "$m1" -gt "$m0" ] 2>/dev/null && [ "$m2" -lt "$m1" ] 2>/dev/null; then say "   minimize: a Finder window went to the Dock and back"
+    else say "   !! minimize: minimized Finder windows before $m0, after Cmd-M $m1, after reopen $m2 (want one more, then one less) - allow Terminal to control Finder and System Events (System Settings > Privacy & Security > Automation) and run calibrate again"; fi
+    # Enter while Terminal still has the keyboard: once Launchpad is open, a key would go to it (Return opens an app).
+    # Then a countdown with a tick a second; the pointer's place is taken at the end, without a key.
+    say ">> press Enter: Launchpad opens, and you have 6 s to put the mouse pointer on a FOLDER there (do not click)"
+    read -r _ < /dev/tty
+    open -a Launchpad; beep Glass
+    for i in 6 5 4 3 2 1; do sleep 1; beep Tink; done
+    p=$("$UI" pos); mkdir -p ~/gpu; echo "$p" > "$POS"
+    beep Hero; sleep 0.5; open -a Launchpad
+    say "== the Launchpad folder is at $p (saved in $POS); calibrate again whenever you move it"
+    exit 0
+fi
 # WindowServer's plugin log: where its stats10 lines go (an instrumented plugin); read from this offset at the end
 PLOG=${WS_PLUGIN_LOG:-/tmp/nvmtl.log}; PLOG0=$(wc -c < "$PLOG" 2>/dev/null | tr -d ' '); PLOG0=${PLOG0:-0}
 if [ -f "$HERE/hostimport_probe" ]; then
@@ -108,7 +177,28 @@ measure idle 8 0 ""
 [ -x "$ANIM" ] && measure fpsanim 8 1 "'$ANIM' 10"
 # Mission Control and Launchpad toggle when opened again (as their keys do); each cycle in, wait, out, wait
 measure missioncontrol 12 1 "for i in 1 2 3; do open -a 'Mission Control'; sleep 2; open -a 'Mission Control'; sleep 1.8; done"
-[ "$MODE" != quick ] && measure launchpad 12 1 "for i in 1 2 3; do open -a Launchpad; sleep 2; open -a Launchpad; sleep 1.8; done"
+measure launchpad 12 1 "for i in 1 2 3; do open -a Launchpad; sleep 2; open -a Launchpad; sleep 1.8; done"
+# a Launchpad folder opened and closed three times: Launchpad, a click on the calibrated folder, Escape (the folder),
+# Escape (Launchpad)
+if [ -n "$UI" ] && [ -s "$POS" ] && "$UI" check >/dev/null 2>&1; then
+    read -r FX FY < "$POS"
+    measure launchpad-folder 15 1 "for i in 1 2 3; do open -a Launchpad; sleep 1.5; '$UI' click $FX $FY; sleep 1.8; '$UI' key 53; sleep 1; '$UI' key 53; sleep 0.8; done"
+else
+    say "-- launchpad-folder skipped: run 'bash gpu/ws_perf.sh calibrate' once (the folder's place, the permission)"
+fi
+# a Finder window minimized to the Dock and back three times (the genie animation both ways)
+if [ -n "$UI" ] && "$UI" check >/dev/null 2>&1; then
+    measure minimize 12 1 "$(minimize_cmd 3)"
+else
+    say "-- minimize skipped: uiauto cannot post keys (run 'bash gpu/ws_perf.sh calibrate')"
+fi
+# F1c (PhxBringup 51): 10 s of exact mode - every gfx submission waited for and a GPU VM fault pinned to it, with the
+# VMID / idle tallies and the faulting submission's IBs beside a clean one. WindowServer is slower meanwhile: this is a
+# diagnostic, its numbers are not a measurement.
+if sysctl -n debug.phxvm_fault_sync >/dev/null 2>&1 && sudo -n sysctl -w debug.phxvm_fault_sync=12 >/dev/null 2>&1; then
+    if [ -x "$ANIM" ]; then measure f1-exact 10 0 "'$ANIM' 10"; else measure f1-exact 10 0 ""; fi
+    sudo -n sysctl -w debug.phxvm_fault_sync=0 >/dev/null 2>&1
+fi
 if [ -x /usr/local/bin/vplay ] && [ "$MODE" != quick ]; then
     [ -f "$VID/h264_1080_aac.mp4" ] && measure vplay-1080p 10 0 "/usr/local/bin/vplay '$VID/h264_1080_aac.mp4' -autoexit -t 9 -x 1600"
     [ -f "$VID/hevc_2160.mp4" ] && measure vplay-4k 10 1 "/usr/local/bin/vplay '$VID/hevc_2160.mp4' -autoexit -t 9 -x 1600"
@@ -146,6 +236,14 @@ if [ -s "$T/plugin-stats.log" ] && grep -q '| gpu [0-9]' "$T/plugin-stats.log"; 
 fi
 say "== read-only host imports so far (PhxBringup 45+): $(sysctl -n debug.phxhost_ro_imports 2>/dev/null || echo '?')"
 say "== GC hub protection faults (PhxBringup 48+, status 0 = none since boot): $(sysctl -n debug.phxvm_fault 2>/dev/null || echo '? (PhxBringup before 48)')"
+# PhxBringup 49+ (F1): every fault with what led to it; the first fault's queue snapshot (binary, for the Linux decoder)
+if sysctl -n debug.phxvm_faults > "$T/gpu-faults.log" 2>/dev/null; then
+    say "   $(head -1 "$T/gpu-faults.log") (all of it: gpu-faults.log)"
+    grep -E '^#[0-9]+ ' "$T/gpu-faults.log" | tail -4 | cut -c1-200 | sed 's/^/   /' | tee -a "$LOG"
+    sysctl -b debug.phxvm_fault_dump > "$T/gpu-fault-dump.bin" 2>/dev/null
+    sysctl -b debug.phxvm_fault_ibs > "$T/gpu-fault-ibs.bin" 2>/dev/null || rm -f "$T/gpu-fault-ibs.bin"   # PhxBringup 50+
+    sed -n '/^exact mode/,/^#/p' "$T/gpu-faults.log" | grep -v '^#' | head -14 | sed 's/^/   /' | tee -a "$LOG"
+fi
 # W2b: does WindowServer's Mesa shader disk cache fill, and does it outlive a boot? The plugin's line at start names the
 # directory and the ids (Mesa leaves the cache off when the effective ids differ from the real ones)
 MC=$(grep -a "^pid ${WS:-x} NVMTL: vk: WindowServer has no writable HOME" "$PLOG" 2>/dev/null | tail -1 | sed -n 's/.*Mesa shader disk cache at //p')
