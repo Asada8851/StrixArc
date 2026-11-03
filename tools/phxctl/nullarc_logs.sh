@@ -5,6 +5,7 @@
 #   boot.txt      this boot: the kexts, the plugin, RADV, phxboot, WindowServer errors (unified log, filtered)
 #   prevboot.txt  the 20 minutes before this boot, same filter: what the boot that hung or rebooted said
 #   state.txt     versions, boot-args, NVRAM, phxboot switches, ioreg of PhxBringup/PhxAMDFB/NMXAccel, debug.* sysctls
+#   gpu-faults.txt, gpu-fault-dump.bin   PhxBringup 49+: this boot's GPU VM faults (tools/bench/decode_fault_dump.py)
 #   phxboot.log, bringup logs, the snapshots phxboot takes at boot ($G/logs), crash/panic reports of the last 6 hours
 # Never asks for a password: what needs root is taken only when sudo works without one (or when run as root).
 # NULLARC_LOGS_DEST=<dir> writes there instead (phxboot: $G/logs at every boot, picked up by the next run with the stick).
@@ -71,6 +72,11 @@ fi
     echo "== sysctl"; sysctl debug 2>/dev/null | grep -E 'phx|nvaccel'
     echo "== Metal allow list"; cat /Library/GPUBundles/nvmtl-allow.txt 2>&1 | head -12
 } > "$D/state.txt" 2>&1
+# PhxBringup 49+ (F1): this boot's GPU VM faults with what led to them, and the first one's queue snapshot (a hang's
+# own faults are in prevboot.txt, from the kext's log lines)
+sysctl -n debug.phxvm_faults > "$D/gpu-faults.txt" 2>/dev/null || rm -f "$D/gpu-faults.txt"
+sysctl -b debug.phxvm_fault_dump > "$D/gpu-fault-dump.bin" 2>/dev/null && [ -s "$D/gpu-fault-dump.bin" ] || rm -f "$D/gpu-fault-dump.bin"
+sysctl -b debug.phxvm_fault_ibs > "$D/gpu-fault-ibs.bin" 2>/dev/null && [ -s "$D/gpu-fault-ibs.bin" ] || rm -f "$D/gpu-fault-ibs.bin"
 tail -400 /var/log/phxboot.log > "$D/phxboot.log" 2>/dev/null
 # PhxBringup's IOLog lines do not reach the unified log on macOS 15 (none in boot.txt, 2026-10-26): the kernel's buffer
 [ -n "$S" ] || [ "$(id -u)" = 0 ] && $S dmesg 2>/dev/null | grep -E 'PhxBringup|PhxFB|NMXAccel|PhxAccel' | tail -600 > "$D/dmesg.txt"

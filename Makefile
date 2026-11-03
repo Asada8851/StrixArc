@@ -13,6 +13,7 @@ TESTS = $(TEST_BIN_DIR)/test_rdna3_discovery_uma \
         $(TEST_BIN_DIR)/test_vcn \
         $(TEST_BIN_DIR)/test_nvmtl_stats \
         $(TEST_BIN_DIR)/test_nvmtl_pcache \
+        $(TEST_BIN_DIR)/test_f1_scan \
         $(TEST_BIN_DIR)/fwplan
 
 .PHONY: all test clean kext fixtures bench
@@ -46,6 +47,9 @@ $(TEST_BIN_DIR)/test_nvmtl_pcache: tests/test_nvmtl_pcache.c src/nmplugin/nvmtl_
 
 $(TEST_BIN_DIR)/test_nvmtl_stats: tests/test_nvmtl_stats.c src/nmplugin/nvmtl_stats.h tests/fake_mach/mach/mach_vm.h | $(TEST_BIN_DIR)
 	$(CC) -std=gnu11 -Wall -Wextra -Werror -Wno-unused-function -Itests/fake_mach tests/test_nvmtl_stats.c -lpthread -o $@
+
+$(TEST_BIN_DIR)/test_f1_scan: tests/test_f1_scan.c src/phxbringup/f1_scan.h | $(TEST_BIN_DIR)
+	$(CC) -std=c11 -Wall -Wextra -Werror tests/test_f1_scan.c -o $@
 
 # fwplan is a tool, not a test: built here so CI compiles it; `test` runs it on the Strix Point fixtures
 $(TEST_BIN_DIR)/fwplan: tools/fwplan/fwplan.cpp src/amd/rdna3_ucode_extract.cpp | $(TEST_BIN_DIR)
