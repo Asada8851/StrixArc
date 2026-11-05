@@ -1766,12 +1766,17 @@ static VkResult nvmtl_vk_alloc_image_mem(const VkMemoryRequirements *mr, VkDevic
     VkMemoryAllocateInfo mai = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, mr->size, (uint32_t)mt };
     uint64_t bud = 0, used = 0, freev = 0; int measured = 0;
     int gate = nvmtl_vk_vram_wall(mr->size, &freev, &bud, &used, &measured);
+    if (gate && nvtp_drain()) gate = nvmtl_vk_vram_wall(mr->size, &freev, &bud, &used, &measured);   // round 81: parked textures first
     VkResult r = VK_ERROR_OUT_OF_DEVICE_MEMORY;
     if (!gate) r = pvkAllocateMemory(g_dev, &mai, NULL, mem);
     else nvlog("vk: soft VRAM gate: %llu MB free on the card, this %s image wants %llu MB + %llu MB headroom -> SYSTEM MEMORY (heapUsage %llu of budget %llu MB, %s)",
                (unsigned long long)(freev >> 20), what, (unsigned long long)(mr->size >> 20),
                (unsigned long long)(NVMTL_VRAM_HEADROOM >> 20), (unsigned long long)(used >> 20),
                (unsigned long long)(bud >> 20), measured ? "measured" : "estimated");
+    if (r == VK_ERROR_OUT_OF_DEVICE_MEMORY && !gate && nvtp_drain()) {   // round 81: and when the driver says no
+        mai.memoryTypeIndex = (uint32_t)mt;
+        r = pvkAllocateMemory(g_dev, &mai, NULL, mem);
+    }
     if (r == VK_ERROR_OUT_OF_DEVICE_MEMORY && nvmtl_res2_evict_hook && !t_in_reclaim && !nvmtl_res2_evict_off()) {
         t_in_reclaim = 1;
         const uint64_t freed = nvmtl_res2_evict_hook(mr->size | (1ull << 63));

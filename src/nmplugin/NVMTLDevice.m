@@ -147,6 +147,7 @@ static void nvmtl_alloc_failed(const char *what) {
 @interface NVMTLDevice : MTLIOAccelDevice <MTLDevice, MTLDeviceSPI>
 @end
 #import "NVMTLObjects.h"
+#include "nvmtl_texpark.h"
 void nvmtl_vendor_compile_airs(NSDictionary<NSString *, NSString *> *airs,
                                NSDictionary<NSString *, NSString *> *stages);
 void nvmtl_vendor_attach_sass(id device, id pipelineState, id function);
@@ -859,7 +860,21 @@ static BOOL nvmtl_desc_fbo(MTLTextureDescriptor *d) {
             if (!(k & (k - 1))) nvlog("newTextureWithDescriptor: %lu multisample texture(s) asked for ShaderWrite - created like Apple (M1/D300 create them); no storage view", k); }
         if (nvmtl_vk_image_create_ms_full((uint32_t)d.width, (uint32_t)d.height, vkf, bpp, (uint32_t)d.sampleCount, (uint32_t)d.textureType, (uint32_t)d.arrayLength, &t->_i)) { nvmtl_alloc_failed("newTextureWithDescriptor"); nvlog("newTextureWithDescriptor: FAILED (multisample)"); return nil; }
     } else
-    if (nvmtl_vk_image_create_typed((uint32_t)d.width, (uint32_t)d.height, vkf, bpp, a8, (uint32_t)d.mipmapLevelCount, wantStex, (uint32_t)d.textureType, nvmtl_vk_layers_for_desc((uint32_t)d.textureType, (uint32_t)d.arrayLength, (uint32_t)d.depth), &t->_i)) { nvmtl_alloc_failed("newTextureWithDescriptor"); nvlog("newTextureWithDescriptor: FAILED"); return nil; }
+    {   // round 81: an image a dropped texture of the same shape left in the park (nvmtl_texpark.h), else a new one
+        const uint32_t layers = nvmtl_vk_layers_for_desc((uint32_t)d.textureType, (uint32_t)d.arrayLength, (uint32_t)d.depth);
+        const uint32_t tkey[12] = { 2, (uint32_t)d.width, (uint32_t)d.height, vkf, bpp, (uint32_t)a8, (uint32_t)d.mipmapLevelCount,
+                                    (uint32_t)wantStex, (uint32_t)d.textureType, layers, 0, 0 };
+        const int park = nvtp_on() && d.width <= UINT32_MAX && d.height <= UINT32_MAX;
+        if (!(park && nvtp_take(tkey, clock_gettime_nsec_np(CLOCK_UPTIME_RAW), &t->_i) == 0)
+            && nvmtl_vk_image_create_typed((uint32_t)d.width, (uint32_t)d.height, vkf, bpp, a8, (uint32_t)d.mipmapLevelCount, wantStex, (uint32_t)d.textureType, layers, &t->_i)) { nvmtl_alloc_failed("newTextureWithDescriptor"); nvlog("newTextureWithDescriptor: FAILED"); return nil; }
+        if (park) { t->_dparkable = YES; memcpy(t->_pkey, tkey, sizeof tkey); }
+        const uint64_t nt = atomic_load(&g_tp.made) + atomic_load(&g_tp.reused);
+        if (park && !(nt & (nt - 1)) && nt >= 64)
+            nvlog("texture recycle: %llu new, %llu recycled, %llu parked, %llu aged out, %llu evicted, %llu drained",
+                  (unsigned long long)atomic_load(&g_tp.made), (unsigned long long)atomic_load(&g_tp.reused),
+                  (unsigned long long)atomic_load(&g_tp.parked), (unsigned long long)atomic_load(&g_tp.aged),
+                  (unsigned long long)atomic_load(&g_tp.evicted), (unsigned long long)atomic_load(&g_tp.drained));
+    }
     nvmtl_alloc_ok();
     t->_q = nvmtl_device_queue();
     t->_stex = t->_i.storage != 0;
