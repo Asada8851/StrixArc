@@ -121,6 +121,13 @@ if [ -f "$HERE/SETRES" ] && [ "$(cat $G/.setres-round 2>/dev/null)" != "$ROUND" 
     sudo touch $G/phxboot-setres && echo "$ROUND" | sudo tee $G/.setres-round >/dev/null
     say "KIQ SET_RESOURCES at bring-up: on (sudo rm $G/phxboot-setres turns it off)"
 fi
+# 5d. WindowServer's composite marks at boot ($G/phxboot-surfmark, W4): turned on once for a round whose folder has the file
+# SURFMARK; phxboot removes it after a boot that froze soon after them, and go.sh does not put it back that round
+if [ -f "$HERE/SURFMARK" ] && [ "$(cat $G/.surfmark-round 2>/dev/null)" != "$ROUND" ]; then
+    sudo touch $G/phxboot-surfmark && echo "$ROUND" | sudo tee $G/.surfmark-round >/dev/null
+    say "composite marks at boot: on from the next boot (sudo rm $G/phxboot-surfmark turns them off)"
+    [ "$(sysctl -n debug.phx_surfmark 2>/dev/null)" = 1 ] || need_reboot "composite marks at boot are on, this boot runs without them"
+fi
 BOOTSEC=$(sysctl -n kern.boottime | sed -n 's/^{ sec = \([0-9]*\),.*/\1/p')
 [ -e $G/phxboot-setres ] && { s=$(cat $G/setres.boot 2>/dev/null || echo 0); [ "${s:-0}" -lt "${BOOTSEC:-0}" ]; } &&
     need_reboot "KIQ SET_RESOURCES at bring-up is on, this boot's bring-up ran without it"

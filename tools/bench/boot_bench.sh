@@ -34,16 +34,17 @@ case "\$*" in
   -l*) echo '  "phx-build" = 44'; echo '  "phx-chip" = "strix-point"';;
 esac
 EOF
-    cat > sysctl <<'EOF'
+    cat > sysctl <<EOF
 #!/bin/bash
-case "$*" in *nvaccel_iop_ok*) echo 1234;; *phxvcn_jobs*) echo -1;; esac; exit 0
+if [ "\$1" = -w ]; then [ -n "\${FAKE_NO_SURFMARK:-}" ] && exit 1; echo "sysctl -w \$2" >> $B/actions.log; exit 0; fi
+case "\$*" in *nvaccel_iop_ok*) echo 1234;; *phxvcn_jobs*) echo -1;; esac; exit 0
 EOF
     printf '#!/bin/bash\necho "nvram $*" >> %s/actions.log\n' "$B" > nvram
     printf '#!/bin/bash\necho "shutdown $*" >> %s/actions.log\n' "$B" > shutdown
     printf '#!/bin/bash\ncase "$*" in *WindowServer*) [ "$1" = -x ] && echo 4242; exit 0;; esac; exit 1\n' > pgrep
     printf '#!/bin/bash\nexit 0\n' > codesign; cp codesign chown; cp codesign xattr
     # sleep: at once; "sleep 15" (the hang watcher's loop) ends the watcher
-    printf '#!/bin/bash\n[ "$1" = 15 ] && exit 1; exit 0\n' > sleep
+    printf '#!/bin/bash\n[ "$1" = 15 ] && exit 1; [ "$1" = 600 ] && exit 1; exit 0\n' > sleep
     printf '#!/bin/bash\necho 0\n' > id
     chmod +x ./*
     # full.sh: the step's environment logged; with SR=1 mesboot's SET_RESOURCES line among the step's output
@@ -118,6 +119,25 @@ echo "## S3. switch off: as before this round"
 setup
 boot
 check "SR empty, no kiq line, no setres files" "grep -q 'full.sh kiqsched SR=\$' $B/actions.log && ! grep -q 'kiq:' $B/G/phxboot.log && ! ls $B/G/setres.* >/dev/null 2>&1"
+
+echo "## M1. composite marks at boot (phxboot-surfmark): set once the boot is through, pending kept for the 10 min, switch kept"
+setup; touch "$B/G/phxboot-surfmark"
+boot
+check "the switch set after the watch, its line logged, pending there, kept" "grep -q 'sysctl -w debug.phx_surfmark=1' $B/actions.log && grep -q '^composite marks: on' $B/G/phxboot.log && [ -e $B/G/surfmark.pending ] && [ -e $B/G/phxboot-surfmark ] && grep -q '^done' $B/G/phxboot.log"
+check "marks set after the boot's mark is gone: a freeze there is not a failed bring-up" "[ \$(grep -n 'rm -f \"\$MARK\" \$G/setres.pending' $B/phxboot.sh | cut -d: -f1) -lt \$(grep -n 'sysctl -w debug.phx_surfmark=1' $B/phxboot.sh | cut -d: -f1) ]"
+echo "## M2. the last boot froze within 10 min of them: off, no kill switch, the boot as usual"
+setup; touch "$B/G/phxboot-surfmark" "$B/G/surfmark.pending"
+boot
+check "switch and pending gone, not set this boot, no kill switch, finished" "grep -q 'froze within 10 min of turning the composite marks on' $B/G/phxboot.log && [ ! -e $B/G/phxboot-surfmark ] && [ ! -e $B/G/surfmark.pending ] && ! grep -q 'phx_surfmark' $B/actions.log && [ ! -e $B/G/phxboot-off ] && grep -q '^done' $B/G/phxboot.log"
+echo "## M3. a PhxBringup without the switch: says so, nothing left pending"
+setup; touch "$B/G/phxboot-surfmark"
+FAKE_NO_SURFMARK=1 boot
+check "its line, no pending, the boot as usual" "grep -q 'this PhxBringup has no debug.phx_surfmark' $B/G/phxboot.log && [ ! -e $B/G/surfmark.pending ] && grep -q '^done' $B/G/phxboot.log"
+echo "## M4. switch off: nothing"
+setup
+boot
+check "not set, no line, no pending" "! grep -q 'phx_surfmark' $B/actions.log && ! grep -q 'composite marks' $B/G/phxboot.log && [ ! -e $B/G/surfmark.pending ]"
+check "the shutdown trap clears surfmark.pending, a WindowServer hang removes the switch" "grep -q 'watch.progress \$G/surfmark.pending' $B/phxboot.sh && grep -q 'they were on through this hang' $B/phxboot.sh"
 
 echo "## 6b. an orderly shutdown (SIGTERM) during the watch on the new RADV: on trial again at the next boot"
 setup; printf 'new\n%s\n' "$B/old.dylib" > "$B/G/radv.pending"

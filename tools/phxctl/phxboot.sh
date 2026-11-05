@@ -124,6 +124,13 @@ if [ -e $G/setres.pending ]; then
     echo "the last boot with KIQ SET_RESOURCES did not finish its bring-up and watch: SET_RESOURCES off ($G/phxboot-setres removed)"
     rm -f $G/setres.pending $G/phxboot-setres "$MARK"; sync; REMOVED="$REMOVED setres"
 fi
+# WindowServer's composite marks at boot ($G/phxboot-surfmark, W4): PhxBringup's debug.phx_surfmark is 0 at every boot and
+# is set at the end of this script, once WindowServer is through its watch. $G/surfmark.pending stays 10 min after that (rounds
+# 67-70 hung ~45 s after login): a boot that froze in there turns them off. Not autorestored, as above.
+if [ -e $G/surfmark.pending ]; then
+    echo "the last boot froze within 10 min of turning the composite marks on: marks at boot off ($G/phxboot-surfmark removed)"
+    rm -f $G/surfmark.pending $G/phxboot-surfmark; sync; REMOVED="$REMOVED surfmark"
+fi
 if [ -e $G/vcn.pending ]; then
     echo "the last boot hung within 20 s of bringing VCN up: VCN at boot off ($G/phxboot-vcn removed)"
     rm -f $G/vcn.pending $G/phxboot-vcn "$MARK"; sync; want_back vcn
@@ -150,7 +157,7 @@ touch "$MARK"; sync
 # An orderly shutdown (launchd's SIGTERM) is not a hang: drop the marks, so a reboot asked for during the bring-up or the
 # watches does not set the kill switch at the next boot (go.sh rebooted 23:23 mid-watch, 2026-10-26). A real hang or a
 # forced power-off sends nothing and leaves them.
-trap 'echo "$(date "+%T") shutdown: marks cleared"; rm -f "$MARK" $G/gpucopy.pending $G/hz120.pending $G/vcn.pending $G/setres.pending $G/watch.progress
+trap 'echo "$(date "+%T") shutdown: marks cleared"; rm -f "$MARK" $G/gpucopy.pending $G/hz120.pending $G/vcn.pending $G/setres.pending $G/watch.progress $G/surfmark.pending
       [ "$(radv_state)" = tried ] && radv_set new; sync; exit 0' TERM
 # a new RADV is on trial from here: WindowServer gets it with the arming below
 [ "$(radv_state)" = new ] && radv_set tried && echo "new RADV on trial this boot (kept once WindowServer is through its watch)"
@@ -257,6 +264,13 @@ autorestore
 [ -e $G/phxboot-m2 ] && nvram phxfb-boot=1 && echo "PhxAMDFB armed for the next boot"
 [ -e $G/setres.pending ] && echo "KIQ SET_RESOURCES: this boot got through, it stays on"
 rm -f "$MARK" $G/setres.pending; sync
+if [ -e $G/phxboot-surfmark ] && [ $M2 = 1 ]; then
+    touch $G/surfmark.pending; sync
+    if sysctl -w debug.phx_surfmark=1 >/dev/null 2>&1; then
+        echo "composite marks: on (the swap waits for each composite, not WindowServer; sudo rm $G/phxboot-surfmark turns them off for the next boot)"
+        ( sleep 600 && rm -f $G/surfmark.pending; sync ) &
+    else echo "composite marks: this PhxBringup has no debug.phx_surfmark"; rm -f $G/surfmark.pending; fi
+fi
 echo "done $(date '+%T')"
 
 # A GPU hang leaves WindowServer waiting on a fence until watchdogd kills it, and every WindowServer after it hangs the
@@ -271,6 +285,7 @@ watch_hangs() {
         if [ $((n - base)) -ge 2 ]; then
             echo "$(date '+%F %T') WindowServer hung $((n - base)) times on the GPU: rebooting"
             echo $now >> $G/hang-reboots
+            [ -e $G/phxboot-surfmark ] && { echo "composite marks at boot off ($G/phxboot-surfmark removed): they were on through this hang"; rm -f $G/phxboot-surfmark $G/surfmark.pending; }
             if [ $(awk -v t=$((now - 3600)) '$1 > t' $G/hang-reboots | wc -l) -ge 3 ]; then
                 echo "3 GPU hangs within an hour: WindowServer goes back to the firmware framebuffer"
                 rm -f $G/phxboot-m2; nvram -d phxfb-boot; want_back m2
