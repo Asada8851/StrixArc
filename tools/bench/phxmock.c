@@ -13,6 +13,7 @@
 #include <string.h>
 #include <unistd.h>
 #include "PhxNativeABI.h"
+#include "surfmark_gate.h"
 #include "vcn_v4_0_5.h"
 
 #define MAX_MAPS 512
@@ -27,6 +28,10 @@ static struct {
    uint64_t visUsed, hiUsed, gttUsed, emitted;
    unsigned vcnWrites, vcnUnknown;
 } m;
+/* doSurfMark (build 52): the marks passed on to "PhxAccel", kept here for the test to look at; PhxAccel's answer is
+ * PHXMOCK_SURFMARK (default 0, taken); PHXMOCK_SURFMARK_SWITCH=0 models debug.phx_surfmark off (the mock's default is on);
+ * PHXMOCK_KEXT45=1 models a kext without the selector (it falls into the Hello gate) */
+unsigned phxmock_surfmarks, phxmock_surfmark_last_id, phxmock_surfmark_last_pending;
 static int trace;
 /* return a refusal, saying which check made it (PHXMOCK_TRACE) */
 #define REFUSE(rc, why) do { if (trace) printf("phxmock: %s: refused (%s)\n", __func__, why); return (rc); } while (0)
@@ -298,6 +303,15 @@ static IOReturn sel_waitseq(struct args *a)          /* doWaitSeq (everything su
    return kIOReturnSuccess;
 }
 
+static IOReturn sel_surfmark(struct args *a)         /* doSurfMark: no Hello, no client state */
+{
+   if (!shape(a, 2, 1, 0, 0) || a->in[0] > 0xFFFFFFFFull || a->in[1] > 1) return kIOReturnBadArgument;
+   const char *sw = getenv("PHXMOCK_SURFMARK_SWITCH");
+   if (!phx_surfmark_passes(!sw || *sw != '0', a->in[0], a->in[1])) { a->out[0] = 0x80000002u; return kIOReturnSuccess; }
+   phxmock_surfmarks++; phxmock_surfmark_last_id = (unsigned)a->in[0]; phxmock_surfmark_last_pending = (unsigned)a->in[1];
+   a->out[0] = getenv("PHXMOCK_SURFMARK") ? strtoul(getenv("PHXMOCK_SURFMARK"), NULL, 0) : 0;
+   return kIOReturnSuccess;
+}
 kern_return_t IOConnectCallMethod(io_connect_t c, uint32_t sel, const uint64_t *in, uint32_t inCnt, const void *inS, size_t inSCnt,
                                   uint64_t *out, uint32_t *outCnt, void *outS, size_t *outSCnt)
 {
@@ -308,6 +322,7 @@ kern_return_t IOConnectCallMethod(io_connect_t c, uint32_t sel, const uint64_t *
    static pthread_mutex_t gate = PTHREAD_MUTEX_INITIALIZER;
    pthread_mutex_lock(&gate);
    if (sel == PHXN_SEL_WAITSEQ) r = sel_waitseq(&a);
+   else if (sel == PHXN_SEL_SURFMARK && !getenv("PHXMOCK_KEXT45")) r = sel_surfmark(&a);
    else if (sel != PHXN_SEL_HELLO && !m.hello) r = kIOReturnNotReady;
    else switch (sel) {
    case PHXN_SEL_HELLO: r = sel_hello(&a); break;

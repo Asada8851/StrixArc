@@ -23,6 +23,9 @@
 #include <kern/clock.h>
 
 #include "PhxNativeABI.h"
+#define NVRM_SS_KERNEL_ABI
+#include "../phxaccel/nvrm_surfshare_abi.h"
+#include "surfmark_gate.h"
 #include "rdna3_chip.h"
 #include "vcn_v4_0_5.h"
 #include "f1_scan.h"
@@ -51,7 +54,7 @@ static void phxRunAtexit() {
 __attribute__((used, section("__DATA,__mod_term_func,mod_term_funcs"))) static void (*const gPhxTerm)() = phxRunAtexit;
 }
 
-#define PHX_KEXT_BUILD 51u
+#define PHX_KEXT_BUILD 52u
 
 // debug.phxbos_flush: how a client's BOs are made coherent around each submission and each completed wait.
 // 2 = clflush every line (the bring-up way), 1 = clflushopt (the same lines, pipelined), 0 = none (the GPU maps system
@@ -77,6 +80,11 @@ SYSCTL_INT(_debug, OID_AUTO, phxbos_flush, CTLFLAG_RW | CTLFLAG_LOCKED, &gBosFlu
            "BO cache maintenance per submit/wait: 0 none, 1 clflushopt, 2 clflush");
 SYSCTL_QUAD(_debug, OID_AUTO, phxbos_flush_bytes, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gBosFlushBytes,
             "bytes of BOs flushed from the CPU caches");
+// W4 (build 52): WindowServer's composite marks reach PhxAccel only while this is 1 (surfmark_gate.h). 0 at every boot:
+// rounds 67-70 hung with the marks in the tree, unproven whether because of them, so a boot after a hang runs without.
+static int gSurfMarkOn = 0;
+SYSCTL_INT(_debug, OID_AUTO, phx_surfmark, CTLFLAG_RW | CTLFLAG_LOCKED, &gSurfMarkOn, 0,
+           "1 = WindowServer's swaps wait for its composites in PhxAccel, not WindowServer; 0 at every boot");
 // Scan-out copies by SDMA (build 36): debug.phxscanout_verify checks 32 pixels of each copied frame against its source
 // before the flip (a mismatch puts the firmware's frame back and turns GPU copies off until reboot).
 static int gScanoutVerify = 1;
@@ -432,6 +440,7 @@ private:
     IOReturn doCtx(IOExternalMethodArguments *a);
     IOReturn doSubmit(IOExternalMethodArguments *a);
     IOReturn doWaitSeq(IOExternalMethodArguments *a);
+    IOReturn doSurfMark(IOExternalMethodArguments *a);
     IOReturn doDbgSmu(IOExternalMethodArguments *a);
     IOReturn doDbgPspRing(IOExternalMethodArguments *a);
     IOReturn doDbgVramRead(IOExternalMethodArguments *a);
@@ -593,6 +602,7 @@ void PhxBringup::stop(IOService *provider) {
         sysctl_unregister_oid(&sysctl__debug_phxvm_fault_ibs);
         sysctl_unregister_oid(&sysctl__debug_phxvm_fault_sync);
         sysctl_unregister_oid(&sysctl__debug_phxvm_fault_hunt);
+        sysctl_unregister_oid(&sysctl__debug_phx_surfmark);
         sysctl_unregister_oid(&sysctl__debug_phxscanout_verify);
         sysctl_unregister_oid(&sysctl__debug_phxscanout_state);
         sysctl_unregister_oid(&sysctl__debug_phxscanout_copies);
@@ -2287,8 +2297,8 @@ IOReturn PhxBringup::scanoutCopy(IOMemoryDescriptor *src, uint64_t bytes, uint64
         }
     }
     // The frame must be finished: WindowServer hands it over once its composite is submitted, not done (the plugin's
-    // pending/ready marks never come on the 880M: nvaccel_surface_gpu_marks 0), and SDMA copied Launchpad's frames half
-    // drawn (2026-10-26 23:11). Wait for everything submitted so far, 50 ms at most; past that, copy anyway.
+    // pending/ready marks come only while debug.phx_surfmark is on), and SDMA copied Launchpad's frames half drawn
+    // (2026-10-26 23:11). Wait for everything submitted so far, 50 ms at most; past that, copy anyway.
     if (r == kIOReturnSuccess) {
         const uint64_t target = gSeq, w0 = mach_absolute_time();
         uint64_t lim = 0;
@@ -2887,6 +2897,7 @@ IOReturn PhxBringup::newUserClient(task_t owningTask, void *securityID, UInt32 t
         sysctl_register_oid(&sysctl__debug_phxvm_fault_ibs);
         sysctl_register_oid(&sysctl__debug_phxvm_fault_sync);
         sysctl_register_oid(&sysctl__debug_phxvm_fault_hunt);
+        sysctl_register_oid(&sysctl__debug_phx_surfmark);
         sysctl_register_oid(&sysctl__debug_phxscanout_verify);
         sysctl_register_oid(&sysctl__debug_phxscanout_state);
         sysctl_register_oid(&sysctl__debug_phxscanout_copies);
@@ -3014,6 +3025,8 @@ IOReturn IOAccelPhxNativeClient::externalMethod(uint32_t selector, IOExternalMet
                                                 IOExternalMethodDispatch *, OSObject *, void *) {
     if (selector == PHXN_SEL_WAITSEQ)
         return doWaitSeq(a);
+    if (selector == PHXN_SEL_SURFMARK)   // no client state: passed on to PhxAccel without the lock
+        return doSurfMark(a);
 
     IOLockLock(lock);
     IOReturn r;
@@ -3217,6 +3230,53 @@ void IOAccelPhxNativeClient::boRelease(Bo &b) {
         b.md->complete();
     b.md->release();
     b = Bo{};
+}
+
+// PHXN_SEL_SURFMARK (build 52): WindowServer's composite marks, passed on to PhxAccel (its "nvSurfVram" platform
+// function, the path NVIDIA's kernel driver took for NVK's surface escape). The plugin marks the surfaces a WindowServer
+// command buffer renders as pending when it commits and ready when the GPU has finished, and PhxAccel's swap waits for
+// the mark (at most 100 ms) instead of WindowServer waiting for each composite on its main thread: the largest single
+// cost of the driver on that thread in round 83 (1-4 ms of a frame). RADV had no way to send the marks, so WindowServer
+// always waited. PhxAccel takes marks only from WindowServer (it checks the calling process, which is this call's
+// caller) and answers 0x80000002 when its switch debug.nvaccel_surface_gpu_on is 0; surface 0 is the plugin's
+// once-a-second probe. Off until debug.phx_surfmark is set (surfmark_gate.h).
+// in: [0] IOSurface ID [1] 1 pending, 0 ready; out: [0] PhxAccel's answer (0x80000002 also when PhxAccel is not up).
+// PhxAccel's accelerator class: NVAccel renamed (src/phxaccel/accel/nmx_accel_names.h). Round 67's build matched "NVAccel",
+// found nothing, and every mark came back off; tests/test_names.sh checks this against PhxAccel's Info.plist.
+#define PHX_ACCEL_CLASS "NMXAccel"
+IOReturn IOAccelPhxNativeClient::doSurfMark(IOExternalMethodArguments *a) {
+    if (!shape(a, 2, 1, 0, 0) || a->scalarInput[0] > 0xFFFFFFFFull || a->scalarInput[1] > 1)
+        return kIOReturnBadArgument;
+    if (!phx_surfmark_passes(gSurfMarkOn, a->scalarInput[0], a->scalarInput[1])) {
+        a->scalarOutput[0] = NVRM_SS_OFF;
+        return kIOReturnSuccess;
+    }
+    static IOService *gAccel;
+    static const OSSymbol *gFn;
+    if (!gFn) {
+        const OSSymbol *f = OSSymbol::withCStringNoCopy(NVACCEL_SS_FN);
+        if (f && !OSCompareAndSwapPtr(nullptr, (void *)f, (void *volatile *)&gFn)) f->release();
+    }
+    if (!gAccel) {
+        OSDictionary *m = IOService::serviceMatching(PHX_ACCEL_CLASS);
+        IOService *s = nullptr;
+        if (m) {
+            OSIterator *it = IOService::getMatchingServices(m);
+            if (it) { s = OSDynamicCast(IOService, it->getNextObject()); if (s) s->retain(); it->release(); }
+            m->release();
+        }
+        if (s && !OSCompareAndSwapPtr(nullptr, s, (void *volatile *)&gAccel)) s->release();
+    }
+    struct NVRMSurfShareEsc e = {};
+    e.version = NVRM_SURFSHARE_VERSION;
+    e.surfaceID = (unsigned int)a->scalarInput[0];
+    e.plane = NVRM_SS_PLANE_GPU_MARK | (unsigned int)a->scalarInput[1];
+    e.status = NVRM_SS_OFF;
+    IOReturn r = kIOReturnNotReady;
+    if (gAccel && gFn)
+        r = gAccel->callPlatformFunction(gFn, false, &e, (void *)task, (void *)(uintptr_t)NVRM_ESC_SURF_DIRTY, nullptr);
+    a->scalarOutput[0] = r == kIOReturnSuccess ? e.status : NVRM_SS_OFF;
+    return kIOReturnSuccess;
 }
 
 // PHXN_SEL_BOIMPORTHOST (ABI 1.9, VK_EXT_external_memory_host): a BO over the caller's own pages, wired for as long as
