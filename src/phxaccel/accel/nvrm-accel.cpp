@@ -1114,7 +1114,7 @@ bool NVDisplayPipe::isTransactionComplete(IOAccelDisplayPipeTransaction2 *)
 static void nvAccelSurfScanoutSync(IOSurface *s);
 static bool nvAccelSurfCopyReady(IOSurface *s, unsigned head);
 static bool nvAccelIopFlip(IOService *fb, unsigned head, IOSurface *s, void *pipe);
-static bool nvSurfWaitReady(unsigned int id);
+static bool nvSurfWaitReady(unsigned int id, bool *waitedOut = nullptr);
 static void nvAccelIopHome(IOService *fb, unsigned head);
 IOReturn NVDisplayPipe::performTransaction(IOAccelDisplayPipeTransaction2 *txn)
 {
@@ -1434,7 +1434,7 @@ static int    gIopAsync = 1;
  * 0 while this is on; the plugin keeps WindowServer's own wait when it answers anything else.
  */
 static int gSurfGpuOn = 1;
-static SInt64 gCntSurfMarks, gCntSurfWaits, gCntSurfTimeouts;
+static SInt64 gCntSurfMarks, gCntSurfWaits, gCntSurfTimeouts, gCntSurfPageoffs, gCntSurfPageoffWaits;
 static int gSurfWaitMaxUs;
 static const unsigned kSurfGpuWaitMs = 100;   // a GPU that has not finished a composite in 100 ms is hung; flip anyway
 struct NVSurfPending { unsigned int id; unsigned int seq; };
@@ -1467,7 +1467,7 @@ static void nvSurfMark(unsigned int id, bool pending)
     IOLockUnlock(l);
     OSAddAtomic64(1, &gCntSurfMarks);
 }
-static bool nvSurfWaitReady(unsigned int id)
+static bool nvSurfWaitReady(unsigned int id, bool *waitedOut)
 {
     IOLock *l = gSurfPendLock;
     if (!l || !id || !gSurfGpuOn) return true;   // switched off: marks left from before never hold a swap
@@ -1489,6 +1489,7 @@ static bool nvSurfWaitReady(unsigned int id)
         if ((int)(ns / 1000) > gSurfWaitMaxUs) gSurfWaitMaxUs = (int)(ns / 1000);
         OSAddAtomic64(1, ready ? &gCntSurfWaits : &gCntSurfTimeouts);
     }
+    if (waitedOut) *waitedOut = waited;
     return ready;
 }
 SYSCTL_INT(_debug, OID_AUTO, nvaccel_surface_gpu, CTLFLAG_RD | CTLFLAG_LOCKED, &gSurfGpuOn, 0, "1 = WindowServer swaps wait for GPU completion here (same value as nvaccel_surface_gpu_on)");
@@ -1496,6 +1497,8 @@ SYSCTL_INT(_debug, OID_AUTO, nvaccel_surface_gpu_on, CTLFLAG_RW | CTLFLAG_LOCKED
 NVACCEL_CNT(nvaccel_surface_gpu_marks,    gCntSurfMarks,    "pending/ready marks from WindowServer");
 NVACCEL_CNT(nvaccel_surface_gpu_waits,    gCntSurfWaits,    "swaps that waited here for their composite to finish");
 NVACCEL_CNT(nvaccel_surface_gpu_timeouts, gCntSurfTimeouts, "swaps whose composite did not finish within 100 ms");
+NVACCEL_CNT(nvaccel_surface_pageoffs,      gCntSurfPageoffs, "CPU locks of an IOSurface that reached the accelerator's page-off");
+NVACCEL_CNT(nvaccel_surface_pageoff_waits, gCntSurfPageoffWaits, "...that found the surface's composite still on the GPU and waited for it");
 SYSCTL_INT(_debug, OID_AUTO, nvaccel_surface_gpu_wait_max_us, CTLFLAG_RD | CTLFLAG_LOCKED, &gSurfWaitMaxUs, 0, "longest swap wait for a composite, us");
 static SInt64 gCntIopAsync, gCntIopAsyncRefused, gCntIopAsyncDrop;
 SYSCTL_INT(_debug, OID_AUTO, nvaccel_iop_async, CTLFLAG_RW | CTLFLAG_LOCKED, &gIopAsync, 0, "1 = the swap runs on a thread call and completes through signalTransactionInterrupt (Apple's shape); 0 = the earlier synchronous flip");
@@ -1562,6 +1565,7 @@ static void nvaccelInstallSysctl(void)
     { extern struct sysctl_oid sysctl__debug_nvaccel_svdiag; sysctl_register_oid(&sysctl__debug_nvaccel_svdiag); }
     sysctl_register_oid(&sysctl__debug_nvaccel_surface_gpu);    sysctl_register_oid(&sysctl__debug_nvaccel_surface_gpu_on);
     sysctl_register_oid(&sysctl__debug_nvaccel_surface_gpu_marks); sysctl_register_oid(&sysctl__debug_nvaccel_surface_gpu_waits);
+    sysctl_register_oid(&sysctl__debug_nvaccel_surface_pageoffs); sysctl_register_oid(&sysctl__debug_nvaccel_surface_pageoff_waits);
     sysctl_register_oid(&sysctl__debug_nvaccel_surface_gpu_timeouts); sysctl_register_oid(&sysctl__debug_nvaccel_surface_gpu_wait_max_us);
     sysctl_register_oid(&sysctl__debug_nvaccel_iop_async_refused); sysctl_register_oid(&sysctl__debug_nvaccel_iop_async_drop);
     sysctl_register_oid(&sysctl__debug_nvaccel_iop_late);
@@ -1888,13 +1892,21 @@ void NVResource::pageoff(IOAccelEvent *ev, bool a1, bool *out, unsigned long lon
         ALOG("SVDIAG pageoff surface %u type 0x%x vm %d rm %d scanout %d valid0 %#x valid6 %#x", surf ? _ZNK9IOSurface12getSurfaceIDEv(surf) : 0u,
              (unsigned)r[0x14], vm ? 1 : 0, (vm && vm->fRmHandle) ? 1 : 0, vm ? (int)vm->fScanout : -1, vd ? vd[0] : 0xffff, vd ? vd[6] : 0xffff);
     }
+    // a CPU lock that arrives while WindowServer's GPU is still writing this surface waits for that write first, as a
+    // normal IOSurfaceLock does on Apple's drivers (the commit marked it pending; see nvmtl_ws_mark_pending). Ahead of the
+    // check below: on RADV no surface has RM VRAM, and with WindowServer no longer waiting for its composites (W4) such a
+    // lock would read pixels still being drawn. Bounded by the mark's 100 ms, and marks are released without the
+    // accelerator lock this may be holding (nvSurfGpuEscape).
+    if (surf) {
+        bool waited = false;
+        OSAddAtomic64(1, &gCntSurfPageoffs);
+        nvSurfWaitReady(_ZNK9IOSurface12getSurfaceIDEv(surf), &waited);
+        if (waited) OSAddAtomic64(1, &gCntSurfPageoffWaits);
+    }
     if (!surf || !vm || !vm->fRmHandle || vm->fScanout || !vm->fBytes || !nvAccelRmHandles(&h)) {
         IOAccelResource2::pageoff(ev, a1, out, a3);
         return;
     }
-    // a CPU lock that arrives while WindowServer's GPU is still writing this surface waits for that write first, as a
-    // normal IOSurfaceLock does on Apple's drivers (the commit marked it pending; see nvmtl_ws_mark_pending)
-    nvSurfWaitReady(_ZNK9IOSurface12getSurfaceIDEv(surf));
     IOMemoryDescriptor *md = (IOMemoryDescriptor *)_ZNK9IOSurface19getMemoryDescriptorEv(surf);
     if (!md || md->prepare(kIODirectionNone) != kIOReturnSuccess) {
         gNVSVPageoffFail++;
