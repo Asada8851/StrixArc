@@ -18,7 +18,8 @@
 #      bash gpu/ws_perf.sh ab     ~8 min, nothing by hand, W4's comparison within one boot (PhxBringup 52+): a pass to warm
 #                                 the shaders up, then composite marks off / on / off / on, then a pass of each with
 #                                 profiles (the profiler slows WindowServer down, so the others run without it). Tags
-#                                 warm-, off1-, on1-, off2-, on2-, prof-off-, prof-on-. The marks end up off.
+#                                 warm-, off1-, on1-, off2-, on2-, prof-off-, prof-on-. Screenshots last, marks on and off.
+#                                 The marks end up as this boot had them.
 #      bash gpu/ws_perf.sh calibrate   once: where the Launchpad folder is (Enter, then hover it for 6 s), and the permissions the
 #                                 automatic folder and minimize scenarios need (macOS asks: Accessibility, Finder)
 # The scenarios the user found slow (2026-11-03): opening a folder in Launchpad (uiauto clicks the calibrated point, then
@@ -43,9 +44,9 @@ stats_req() { echo "$1" > "$SREQ" 2>/dev/null; chmod 644 "$SREQ" 2>/dev/null; }
 finish() {
     local line d=""
     set +u   # nothing here may end the script before the logs are saved
-    [ -n "$MARKS_SET" ] && sudo -n sysctl -w debug.phx_surfmark=0 >/dev/null 2>&1
+    [ -n "$MARKS_SET" ] && sudo -n sysctl -w debug.phx_surfmark="${MARKS_BOOT:-0}" >/dev/null 2>&1   # as this boot had them
     [ -n "$SCENE_IDS$SCENE_HID" ] && scene_down
-    line=$(bash "$LOGS" wsperf "$LOG" "$T"/*.log "$T"/*.bin | tail -1)
+    line=$(bash "$LOGS" wsperf "$LOG" "$T"/*.log "$T"/*.bin "$T"/*.jpg | tail -1)
     echo "$line" | tee -a "$LOG"
     case $line in "logs: "*) d=${line#logs: };; esac
     # F1c (PhxBringup 51+): the hunt reads all of the carve-out below the TMR - only once everything else is on the stick.
@@ -73,6 +74,7 @@ trap 'kill $KEEP 2>/dev/null; finish' EXIT
 
 K="nvaccel_iop_ok nvaccel_iop_gap1 nvaccel_iop_gap2 nvaccel_iop_gap3 nvaccel_iop_gap4 nvaccel_iop_phase_us_sum
    nvaccel_iop_copy_skip nvaccel_iop_blank nvaccel_iop_fail phxfb_vbl_n nvaccel_surface_gpu_marks nvaccel_surface_gpu_waits
+   nvaccel_surface_pageoffs nvaccel_surface_pageoff_waits
    nvaccel_surface_gpu_timeouts nvaccel_iop_gpu_copies nvaccel_iop_gpu_fail nvaccel_iop_gpu_busy phxscanout_copies
    phxscanout_us_sum phxscanout_moving phxscanout_gpuwait_us phxscanout_gpulate phxvcn_sem_miss"
 snap() { for k in $K; do printf '%s=%s ' "$k" "$(sysctl -n debug.$k 2>/dev/null || echo 0)"; done; }
@@ -113,7 +115,7 @@ measure() {
     say "   frames: $fr = $(avg $fr $s 1 %.1f) fps (refresh $(avg $D_phxfb_vbl_n $s 1 %.1f)/s); second by second:$per"
     say "   gaps in refreshes: 1: $D_nvaccel_iop_gap1  2: $D_nvaccel_iop_gap2  3: $D_nvaccel_iop_gap3  4+: $D_nvaccel_iop_gap4; frame start after its tick $(avg $D_nvaccel_iop_phase_us_sum $gaps) ms"
     say "   display pipe: SDMA copy+flip $(avg $D_phxscanout_us_sum $D_phxscanout_copies) ms/frame, of it waiting for the GPU $(avg $D_phxscanout_gpuwait_us $D_phxscanout_copies) ms (late $D_phxscanout_gpulate); dropped busy $D_nvaccel_iop_gpu_busy (still drawn $D_phxscanout_moving), refused $D_nvaccel_iop_gpu_fail, skipped $D_nvaccel_iop_copy_skip"
-    say "   WindowServer: CPU $(awk -v a=${w0:-0} -v b=${w1:-0} -v s=$s 'BEGIN { printf "%.0f", (b - a) / s * 100 }') % of a core, composite marks $D_nvaccel_surface_gpu_marks, waits $D_nvaccel_surface_gpu_waits (timeouts $D_nvaccel_surface_gpu_timeouts); MMHUB flushes $D_phxvcn_sem_miss"
+    say "   WindowServer: CPU $(awk -v a=${w0:-0} -v b=${w1:-0} -v s=$s 'BEGIN { printf "%.0f", (b - a) / s * 100 }') % of a core, composite marks $D_nvaccel_surface_gpu_marks, waits $D_nvaccel_surface_gpu_waits (timeouts $D_nvaccel_surface_gpu_timeouts), CPU locks $D_nvaccel_surface_pageoffs (waited $D_nvaccel_surface_pageoff_waits); MMHUB flushes $D_phxvcn_sem_miss"
     [ "$m1" -gt "$m0" ] && say "   !! a frame copy took $(( m1 / 1000 )) ms (the slowest since boot)"
     [ -s "$T/sample-dock-$tag.log" ] && say "   Dock profile: sample-dock-$tag.log"
     grep -qiE 'execution error|not allowed|not authori|error' "$T/cmd-$tag.log" 2>/dev/null &&
@@ -297,6 +299,16 @@ scenes() {
     fi
     wanted drag && drag_scene "${p}drag" "$pr"
 }
+# Round 88: what a CPU reader of the screen gets with the marks on and off: screenshots while windows are drawn, for looking
+# at afterwards. A half-drawn composite shows as a torn or blank window. macOS may ask once to let Terminal record the screen.
+shots() {
+    local tag=$1 i j
+    "$UI" drag 1950 660 500 250 4 >/dev/null 2>&1 & j=$!
+    for i in 1 2 3; do sleep 1; screencapture -x -t jpg "$T/shot-$tag-drag$i.jpg" 2>/dev/null; done
+    wait $j 2>/dev/null
+    open -a 'Mission Control'; sleep 0.25; screencapture -x -t jpg "$T/shot-$tag-mc.jpg" 2>/dev/null; sleep 1.5; open -a 'Mission Control'; sleep 1.5
+    for i in "$T/shot-$tag"-*.jpg; do [ -f "$i" ] && sips -Z 1600 "$i" >/dev/null 2>&1; done
+}
 # W4: composite marks on or off (PhxBringup 52's switch; the plugin asks once a second). The report goes to the disk at each
 # change: after a hang while they are on, it still says which pass it was
 marks() {
@@ -313,6 +325,7 @@ say "== automatic part: hands off the mouse and keyboard ($AUTO_LEN)"
 scene_up
 if [ "$MODE" = ab ]; then
     AB_CYCLES=2
+    MARKS_BOOT=$(sysctl -n debug.phx_surfmark 2>/dev/null); say "== composite marks at the start of this test: ${MARKS_BOOT:-?}"
     marks 0; scenes warm- 0 $AB_CYCLES
     # a scenario that cannot run is a test that cannot compare: said now, not after 8 minutes (round 85's minimize)
     if grep -q "the scenario's command failed" "$LOG"; then say "STOP: a scenario's command failed in the warm-up (above): the comparison would not mean anything"; exit 1; fi
@@ -322,7 +335,9 @@ if [ "$MODE" = ab ]; then
     done
     marks 0; scenes prof-off- 1 $AB_CYCLES "missioncontrol launchpad-folder minimize drag"
     marks 1; scenes prof-on- 1 $AB_CYCLES "missioncontrol launchpad-folder minimize drag"
-    marks 0
+    scene_reset; shots on
+    marks 0; scene_reset; shots off
+    marks "${MARKS_BOOT:-0}"
 else
     measure idle 8 0 ""
     scenes "" 1 3
