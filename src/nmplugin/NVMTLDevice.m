@@ -872,7 +872,13 @@ static BOOL nvmtl_desc_fbo(MTLTextureDescriptor *d) {
 typedef struct { uint32_t magic, seed, gen; } nvmtl_vram_tag;
 #define NVMTL_VRAM_MAGIC 0x564d5634u
 static unsigned long long g_surf_vram, g_surf_private, g_surfin_skip, g_surfin_copy;
-static CFStringRef nvmtl_vram_tag_key(NSUInteger plane) { return CFStringCreateWithFormat(NULL, NULL, CFSTR("NVMTLVramAt:p%lu"), (unsigned long)plane); }
+// the IOSurface value key per plane, made once (round 81: a formatted string at every surface texture bind) and handed
+// out retained, as the callers release it
+static CFStringRef nvmtl_vram_tag_key(NSUInteger plane) {
+    static CFStringRef keys[4]; static dispatch_once_t once;
+    dispatch_once(&once, ^{ for (unsigned long k = 0; k < 4; k++) keys[k] = CFStringCreateWithFormat(NULL, NULL, CFSTR("NVMTLVramAt:p%lu"), k); });
+    return plane < 4 ? (CFStringRef)CFRetain(keys[plane]) : CFStringCreateWithFormat(NULL, NULL, CFSTR("NVMTLVramAt:p%lu"), (unsigned long)plane);
+}
 static int nvmtl_vram_tag_current(IOSurfaceRef surf, NSUInteger plane, uint32_t seed)
 {
     CFStringRef k = nvmtl_vram_tag_key(plane); CFTypeRef v = IOSurfaceCopyValue(surf, k); CFRelease(k);
@@ -1841,6 +1847,27 @@ static void nvmtl_log_compute_descriptor(MTLComputePipelineDescriptor *d) {
         if (forceLinear) nvlog("samplers: nearest filters made linear in %s (compositor; NVMTL_WS_NEAREST=1 keeps them)", me ?: "?"); }
     if (forceLinear && (sd.minFilter != MTLSamplerMinMagFilterLinear || sd.magFilter != MTLSamplerMinMagFilterLinear)) {
         sd = [sd copy]; sd.minFilter = sd.magFilter = MTLSamplerMinMagFilterLinear; }
+    // Round 81: one sampler state per distinct unlabeled descriptor. CoreDisplay asks for the same sampler at every
+    // display frame (round 80's profile: ~0.1 ms a frame in vkCreateSampler, the pixel-state dictionary and the log
+    // line). A sampler state is immutable to its users; labeled ones are still made one by one.
+    // NVMTL_NO_SAMPLER_CACHE=1 turns it off.
+    static int sampCache = -1; static NSMutableDictionary *sampMap; static os_unfair_lock sampLock = OS_UNFAIR_LOCK_INIT;
+    if (sampCache < 0) sampCache = getenv("NVMTL_NO_SAMPLER_CACHE") == NULL;
+    NSData *skey = nil;
+    if (sampCache && !sd.label) {
+        const struct { uint32_t f[12]; float lo, hi; } k = { { (uint32_t)sd.normalizedCoordinates, (uint32_t)sd.minFilter,
+            (uint32_t)sd.magFilter, (uint32_t)sd.mipFilter, (uint32_t)sd.sAddressMode, (uint32_t)sd.tAddressMode,
+            (uint32_t)sd.rAddressMode, (uint32_t)sd.compareFunction, (uint32_t)sd.maxAnisotropy, (uint32_t)sd.borderColor,
+            (uint32_t)sd.supportArgumentBuffers, 0 }, sd.lodMinClamp, sd.lodMaxClamp };
+        skey = [NSData dataWithBytes:&k length:sizeof k];
+        os_unfair_lock_lock(&sampLock);
+        NVMTLSamplerState *hit = sampMap[skey];
+        const unsigned long distinct = sampMap.count;
+        os_unfair_lock_unlock(&sampLock);
+        if (hit) { static _Atomic unsigned long hits; const unsigned long n = atomic_fetch_add(&hits, 1) + 1;
+                   if (!(n & (n - 1)) && n >= 64) nvlog("sampler cache: %lu hits, %lu distinct", n, distinct);
+                   return hit; }
+    }
     NVMTLSamplerState *s = [NVMTLSamplerState new];
     s->_label = [sd.label copy];
     if (!sd.normalizedCoordinates) {
@@ -1877,6 +1904,13 @@ static void nvmtl_log_compute_descriptor(MTLComputePipelineDescriptor *d) {
           (__bridge void *)s, s->_s.s, linear ? "linear" : "nearest", repeat ? "repeat" : "clamp", (unsigned long)sd.minFilter, (unsigned long)sd.magFilter,
           (unsigned long)sd.mipFilter, sd.lodMinClamp, sd.lodMaxClamp, (int)sd.normalizedCoordinates, (unsigned long)sd.sAddressMode,
           (unsigned long)sd.tAddressMode, (unsigned long)sd.maxAnisotropy, sd.label.UTF8String ?: "-");
+    if (skey) {
+        os_unfair_lock_lock(&sampLock);
+        if (!sampMap || sampMap.count >= 256) sampMap = [NSMutableDictionary new];
+        NVMTLSamplerState *won = sampMap[skey];   // another thread made the same one meanwhile: keep that one
+        if (won) s = won; else sampMap[skey] = s;
+        os_unfair_lock_unlock(&sampLock);
+    }
     return s; }
 
 - (id<MTLComputePipelineState>)newComputePipelineStateWithFunction:(id<MTLFunction>)fn error:(NSError **)err {
