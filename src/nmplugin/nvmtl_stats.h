@@ -10,6 +10,10 @@
 // fence waits of WindowServer's main thread and of the other threads;
 // each of the first refusals also on a line of its own, with what the VM system says about that memory (protection,
 // sharing, the allocator's tag). Written past nvlog's per-site limit, to the same places (syslog + the plugin's log file).
+// Round 83, "statsnow <tag> ...": the running totals of the counts ws_perf divides by a scenario's frames (textures,
+// descriptor sets, submissions, GPU and fence-wait time; round 84: the wait in commitAndWaitUntilSubmitted), written at the next submission after NVS_REQ_PATH changes
+// (ws_perf writes a new tag there at each scenario's start and end), so they line up with its scenarios, not with
+// the 10 s lines. The file is only read, every 200 ms at most: WindowServer cannot remove another user's file in /tmp.
 // Part of the single translation unit NVMTLDevice.m builds (included after nvlog).
 #include <mach/mach_vm.h>
 #include <stdatomic.h>
@@ -26,6 +30,7 @@ enum {
     NVS_PC_HIT, NVS_PC_HIT_X, NVS_PC_MISS, NVS_PC_MISS_X, NVS_PC_SAVE, NVS_PC_SAVE_B,
     NVS_GPU, NVS_GPU_NS, NVS_GPU8, NVS_GPU8_X, NVS_GQ, NVS_GQ_NS, NVS_GSEEN, NVS_GSEEN_NS,
     NVS_FWM, NVS_FWM_NS, NVS_FWO, NVS_FWO_NS,
+    NVS_TEXNEW, NVS_TEXNEW_NS, NVS_DSET, NVS_DSET_X, NVS_CWAIT, NVS_CWAIT_NS,
     NVS_N
 };
 static _Atomic uint64_t g_nvs[NVS_N];
@@ -72,11 +77,40 @@ static void nvs_emit(const char *fmt, ...) {
 #endif
 }
 static inline double nvs_ms(uint64_t ns) { return (double)ns / 1e6; }
+#ifndef NVS_REQ_PATH
+#define NVS_REQ_PATH "/tmp/nvmtl-stats-request"
+#endif
+// the running totals, once per new tag in NVS_REQ_PATH (looked at every 200 ms at most, by one submitting thread)
+static void nvmtl_stats_request(uint64_t now) {
+    static _Atomic uint64_t looked; static pthread_mutex_t rl = PTHREAD_MUTEX_INITIALIZER; static char said[40];
+    const uint64_t l = atomic_load(&looked);
+    if (l && now - l < 200000000ull) return;
+    if (pthread_mutex_trylock(&rl)) return;
+    atomic_store(&looked, now);
+    char tag[40] = { 0 };
+    FILE *f = fopen(NVS_REQ_PATH, "r");
+    if (f) { if (!fgets(tag, sizeof tag, f)) tag[0] = 0; fclose(f); }
+    tag[strcspn(tag, " \t\r\n")] = 0;
+    if (tag[0] && strcmp(tag, said)) {
+        memcpy(said, tag, sizeof said);
+#define V(k) (unsigned long long)atomic_load(&g_nvs[k])
+        nvs_emit("statsnow %s submits %llu gpu %llu gpu_ms %.1f fwm %llu fwm_ms %.1f fwo %llu fwo_ms %.1f tex %llu tex_ms %.1f "
+                 "dset %llu stex %llu stex_ms %.1f rpipe %llu rpipe_ms %.1f xlate %llu xlate_ms %.1f lowmiss %llu syncin_kb %llu "
+                 "cwait %llu cwait_ms %.1f",
+                 tag, V(NVS_SUBMIT), V(NVS_GPU), nvs_ms(V(NVS_GPU_NS)), V(NVS_FWM), nvs_ms(V(NVS_FWM_NS)), V(NVS_FWO),
+                 nvs_ms(V(NVS_FWO_NS)), V(NVS_TEXNEW), nvs_ms(V(NVS_TEXNEW_NS)), V(NVS_DSET), V(NVS_STEX),
+                 nvs_ms(V(NVS_STEX_NS)), V(NVS_RPIPE), nvs_ms(V(NVS_RPIPE_NS)), V(NVS_XLIB), nvs_ms(V(NVS_XLIB_NS)),
+                 V(NVS_LOW_MISS), V(NVS_SYNCIN_B) >> 10, V(NVS_CWAIT), nvs_ms(V(NVS_CWAIT_NS)));
+#undef V
+    }
+    pthread_mutex_unlock(&rl);
+}
 // called at every submission: one line every 10 s with the counts since the line before
 static void nvmtl_stats_tick(void) {
     static _Atomic uint64_t last; static uint64_t prev[NVS_N]; static pthread_mutex_t lk = PTHREAD_MUTEX_INITIALIZER;
     nvs_add(NVS_SUBMIT, 1);
     if (!nvmtl_stats_on()) return;
+    nvmtl_stats_request(nvs_now());
     const uint64_t now = nvs_now(), l = atomic_load(&last);
     if (l && now - l < 10ull * 1000000000ull) return;
     if (!atomic_compare_exchange_strong(&last, &(uint64_t){l}, now)) return;

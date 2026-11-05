@@ -2,7 +2,8 @@
  * the plugin's log captured: no line before 10 s, one line per 10 s with the counts since the line before (not since
  * start), scopes counting once with their time, refusals counted always and described at most 32 times, nothing
  * written in a process that is neither WindowServer nor NVMTL_STATS=1; the surface-wrapper counters, the keep
- * table's entry count, the two caches' counters and the GPU's at the end of the line. */
+ * table's entry count, the two caches' counters and the GPU's at the end of the line; the statsnow totals, once per new
+ * tag in the request file, looked at every 200 ms at most. */
 #define _GNU_SOURCE
 #include <assert.h>
 #include <pthread.h>
@@ -33,7 +34,9 @@ kern_return_t mach_vm_region(mach_port_t t, mach_vm_address_t *a, mach_vm_size_t
 /* syslog is where nvs_emit's lines go first: capture them */
 #define syslog(p, ...) do { char x_[1800]; snprintf(x_, sizeof x_, __VA_ARGS__); strncat(g_log, x_, sizeof g_log - strlen(g_log) - 2); strcat(g_log, "\n"); } while (0)
 #define NVMTL_RELEASE 0
+#define NVS_REQ_PATH "/tmp/test_nvmtl_stats.request"
 #include "../src/nmplugin/nvmtl_stats.h"
+static void req(const char *tag) { FILE *f = fopen(NVS_REQ_PATH, "w"); fputs(tag, f); fclose(f); }
 static int count(const char *needle) { int n = 0; for (const char *p = g_log; (p = strstr(p, needle)); p++) n++; return n; }
 static void scoped(int k, uint64_t ns) { NVS_TIME(k); g_clock += ns; }
 int main(void) {
@@ -69,6 +72,16 @@ int main(void) {
     assert(count("import refused (vkAllocateMemory)") == 32);
     assert(strstr(g_log, "prot r-- max r-- shared 1") && strstr(g_log, "tag 1 share_mode 2"));
     assert(atomic_load(&g_nvs[NVS_IMPORT_NO]) == 40 && atomic_load(&g_nvs[NVS_IMPORT_NO_B]) == 40ull * 20480);
+    /* statsnow: running totals once per new tag, at most every 200 ms */
+    g_log[0] = 0; unlink(NVS_REQ_PATH);
+    g_clock += 1 * S; nvmtl_stats_tick(); assert(count("statsnow") == 0);              /* no file: nothing */
+    req("s1\n"); g_clock += 50000000; nvmtl_stats_tick(); assert(count("statsnow") == 0);   /* looked 50 ms ago */
+    g_clock += 200000000; nvmtl_stats_tick(); assert(count("statsnow s1 submits") == 1);
+    nvs_add(NVS_TEXNEW, 3); nvs_add(NVS_TEXNEW_NS, 1500000); nvs_add(NVS_DSET, 40);
+    g_clock += 300000000; nvmtl_stats_tick(); assert(count("statsnow") == 1);              /* same tag: once */
+    req("e1"); g_clock += 300000000; nvmtl_stats_tick();
+    assert(count("statsnow e1 ") == 1 && strstr(g_log, " tex 3 tex_ms 1.5 dset 40 ") && strstr(g_log, "fwm 2 fwm_ms 4.0"));
+    unlink(NVS_REQ_PATH);
     /* another process without NVMTL_STATS: counts, writes nothing */
     g_log[0] = 0; g_prog = "Finder"; g_nvs_on = -1; unsetenv("NVMTL_STATS");
     g_clock += 20 * S; nvmtl_stats_tick(); nvmtl_stats_refused((void *)0x1000, 4096, "x");

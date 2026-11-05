@@ -2906,6 +2906,7 @@ static VkDescriptorSet nvmtl_snapshot_set_md(nvk_cmdbuf *c, uint32_t which, uint
         nvlog("vk: descriptor set allocation FAILED (%d) with %u pools — this draw is SKIPPED, not recorded blind", r, g_ndescPools);
         c->skipped++; return VK_NULL_HANDLE;
     }
+    nvs_add(NVS_DSET, 1);   // round 83: per-frame counts for ws_perf (statsnow)
     c->sets[c->nsets++] = (nvk_setref){ pool, set };
     VkWriteDescriptorSet w[NVMTL_NBIND];
     VkCopyDescriptorSet cp[NVMTL_NBIND]; uint32_t ncp = 0;

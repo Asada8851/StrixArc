@@ -826,6 +826,7 @@ static BOOL nvmtl_desc_fbo(MTLTextureDescriptor *d) {
     return d && [d respondsToSelector:s] && ((BOOL (*)(id, SEL))objc_msgSend)(d, s);
 }
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)d {
+    NVS_TIME(NVS_TEXNEW);   // round 83: textures a frame, for ws_perf (statsnow)
     if (nvmtl_vk_init()) return nil;
     if (d.textureType == MTLTextureTypeTextureBuffer) {
         extern int nvmtl_pixfmt_public(MTLPixelFormat f, uint32_t *vk, uint32_t *bpp, int *a8);
