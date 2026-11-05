@@ -2,8 +2,12 @@
 # ws_perf_bench.sh: tools/phxctl/ws_perf.sh on Linux. Stand-ins: sysctl counters that grow with time like PhxAccel's at
 # 120 Hz (frames, refresh ticks, SDMA copies of 2.8 ms), ioreg, sudo, sample (writes a profile), open/afplay (logged),
 # system_profiler, and a process standing in for WindowServer. The manual part runs without a terminal here, so it is
-# expected to be skipped with its message; `auto` runs the automatic part alone.
-#   tools/bench/ws_perf_bench.sh [work dir]
+# expected to be skipped with its message; `auto` runs the automatic part alone. FAKE_FAST=1 makes the script's sleeps 20
+# times shorter (the comparison mode's 7 minutes), which only the checks of its order and tags can use.
+#   tools/bench/ws_perf_bench.sh [work dir]      ~15 min. WS_BENCH_ONLY=ab: only the comparison mode's checks (~1 min);
+#   WS_BENCH_ONLY=tail: only the full mode's wait, the manual part and quick (~6 min); main: only the first run's checks (~2 min)
+# The script runs under bash 3.2.57, the Mac's, when ~/opt/nullarc-cross/bash-3.2 has one: rounds 84-86 fell over things Linux's
+# bash takes (a case inside $(), an empty "${a[@]}" under set -u, which ended the script before the logs were saved).
 set -u
 R=$(cd "$(dirname "$0")/../.." && pwd)
 B=${1:-$R/build/tests/ws_perf}
@@ -11,6 +15,7 @@ rm -rf /tmp/wsperf.*   # a run that an earlier bench cut short with timeout leav
 rm -rf "$B"; mkdir -p "$B/fake" "$B/home/gpu/metal" "$B/stick/nullarc/gpu" "$B/stick/nullarc/video"
 fails=0
 check() { if eval "$2"; then echo "PASS: $1"; else echo "FAIL: $1"; fails=$((fails+1)); fi; }
+REALSLEEP=$(command -v sleep)
 sleep 1000 & WSPID=$!
 T0=$(date +%s%N)
 cd "$B/fake"
@@ -19,6 +24,7 @@ cat > sysctl <<EOF
 ms=\$(( (\$(date +%s%N) - $T0) / 1000000 ))
 [ "\$1" = -w ] && { echo "sysctl -w \$2" >> $B/actions.log; [ "\$2" = debug.phxvm_fault_hunt=1 ] && { [ -n "\${FAKE_HUNT_FAIL:-}" ] && { echo "sysctl: debug.phxvm_fault_hunt: Operation not permitted" >&2; exit 1; }; touch $B/hunted; }; exit 0; }
 case "\$2" in
+  debug.phx_surfmark) [ -n "\${FAKE_NO52:-}" ] && exit 1; echo 0;;
   debug.phxvm_fault_sync) [ -n "\${FAKE_NO51:-}" ] && exit 1; echo 0;;
   debug.phxvm_fault_hunt) [ -e $B/hunted ] || { echo 'no hunt run since boot'; exit 0; }; printf 'hunt: page 0x12b0a5788 (va 0x12b0a5788000) in the carve-out 0x0..0xe0000000 (TMR known): 3584 MiB scanned (3584 MiB cached) in 2100 ms\nhits: 1 (as an address 1, in 256-byte units 0, as a page number 0)\nnear (an address in the same 16 MiB), by 256 MiB of the carve-out:\nhit 0x002575100 address | 0 0 [88000 12b0a57] 0 0 0 0\n';;
   debug.nvaccel_iop_ok|debug.phxscanout_copies|debug.nvaccel_iop_gpu_copies|debug.nvaccel_iop_gap1) echo \$(( ms * 120 / 1000 ));;
@@ -51,13 +57,16 @@ case "\$1" in sample) f=""; while [ \$# -gt 0 ]; do [ "\$1" = -file ] && f=\$2; 
 EOF
 printf '#!/bin/bash\necho "open $*" >> %s/actions.log\n' "$B" > open
 # osascript: logged; Finder's window minimized while uiauto's Cmd-M state file is there, "reopen" brings it back
-printf '#!/bin/bash\necho "osascript $*" >> %s/actions.log\n[ -n "${FAKE_OSA_FAIL:-}" ] && { echo "execution error: Not authorized to send Apple events to Finder. (-1743)" >&2; exit 1; }\ncase "$*" in *AXMinimized*) [ -e %s/minimized ] && echo "false, true" || echo "false, false";; *reopen*) rm -f %s/minimized;; esac; exit 0\n' "$B" "$B" "$B" > osascript
+printf '#!/bin/bash\necho "osascript $*" >> %s/actions.log\n[ -n "${FAKE_OSA_FAIL:-}" ] && { echo "execution error: Not authorized to send Apple events to Finder. (-1743)" >&2; exit 1; }\n[ -n "${FAKE_SCENE_LOST:-}" ] && case "$*" in *"whose id is 103"*) exit 1;; esac\n[ -n "${FAKE_MINI_FAIL:-}" ] && case "$*" in *"whose id is 104"*) echo "execution error: no such window" >&2; exit 1;; esac\ncase "$*" in *"close (every window"*) echo "execution error: Finder got an error: Handler can not handle objects of this class. (-10010)" >&2; exit 1;; *"to count windows"*) echo 2;; esac\ncase "$*" in *AXMinimized*) [ -e %s/minimized ] && echo "false, true" || echo "false, false";; *reopen*) rm -f %s/minimized;;\n  *"get name of every process"*) [ -n "${FAKE_NOTHING_TO_HIDE:-}" ] && echo "Finder, Terminal, Dock" || echo "Finder, Terminal, Safari, Dock, Mail";; *"get id of w"*) echo $((100 + $(grep -c "get id of w" %s/actions.log)));; *"count (windows"*) echo "4, 1, 0";;\n  *"get bounds of w"*) echo "1400, 650, 2500, 1400";; *"get bounds of (first window"*) [ -n "${FAKE_DRAG_STUCK:-}" ] && echo "1400, 650, 2500, 1400" || echo "1440, 680, 2540, 1430";; esac; exit 0\n' "$B" "$B" "$B" "$B" > osascript
 printf '#!/bin/bash\necho "afplay $*" >> %s/actions.log\n' "$B" > afplay
 printf '#!/bin/bash\necho "      Resolution: 3072 x 1920"\n' > system_profiler
 printf '#!/bin/bash\necho 15.8.1\n' > sw_vers
-printf '#!/bin/bash\ncase "$*" in *WindowServer*|*Dock*) echo %s; exit 0;; esac; exit 1\n' "$WSPID" > pgrep
+printf '#!/bin/bash\ncase "$*" in *WindowServer*|*Dock*) echo %s; exit 0;; *Terminal*) exit 0;; esac; exit 1\n' "$WSPID" > pgrep
+printf '#!/bin/bash\n[ -n "${FAKE_FAST:-}" ] && exec %s "$(awk -v s="$1" '"'"'BEGIN { print s / 20 }'"'"')"\nexec %s "$1"\n' "$REALSLEEP" "$REALSLEEP" > sleep
 chmod +x ./*
-printf '#!/bin/bash\necho "fpsanim: %s moves" "$1"; sleep "$1"\n' > "$B/home/gpu/metal/fpsanim"; chmod +x "$B/home/gpu/metal/fpsanim"
+B32=${WS_BENCH_BASH:-$HOME/opt/nullarc-cross/bash-3.2/bin/bash}
+if [ -x "$B32" ]; then ln -sf "$B32" bash; echo "## under $("$B32" --version | head -1)"; else echo "## NOT under the Mac's bash 3.2: no $B32"; fi
+printf '#!/bin/bash\necho "fpsanim": %s moves" "$1"; sleep "$1"\n' > "$B/home/gpu/metal/fpsanim"; chmod +x "$B/home/gpu/metal/fpsanim"
 cp "$R/tools/phxctl/ws_perf.sh" "$B/stick/nullarc/gpu/"
 # uiauto's stand-in: events allowed unless FAKE_UI_DENY, the pointer at 640,400, clicks and keys logged
 printf '#!/bin/bash\ncase "$1" in check) [ -n "${FAKE_UI_DENY:-}" ] && { echo "uiauto: NOT allowed"; exit 1; }; echo "uiauto: events allowed";;\n  pos) echo "640 400";; *) echo "uiauto $*" >> %s/actions.log; [ "$*" = "key 46 cmd" ] && touch %s/minimized;; esac\n' "$B" "$B" > "$B/stick/nullarc/gpu/uiauto"
@@ -70,19 +79,63 @@ echo "pid $WSPID NVMTL: vk: WindowServer has no writable HOME (unset) - Mesa sha
 echo "pid $WSPID NVMTL: pcache: ON - $B/mesacache/nvmtl-pcache-WindowServer.bin, 812 KB loaded" >> "$PL"
 echo "pid $WSPID NVMTL: lowering cache: on disk (plugin 1662808.1793000000)" >> "$PL"
 echo "pid $WSPID NVMTL: WindowServer frame completion: the swap waits in NVAccel (no composite wait here)" >> "$PL"
+echo "pid $WSPID NVMTL: texture recycle: 64 new, 0 recycled, 0 parked, 0 aged out, 0 evicted, 0 drained" >> "$PL"
+echo "pid $WSPID NVMTL: texture recycle: 40 new, 984 recycled, 1000 parked, 2 aged out, 0 evicted, 0 drained" >> "$PL"
+echo "pid $WSPID NVMTL: sampler cache: 512 hits, 6 distinct" >> "$PL"
+# the plugin's statsnow answers (round 83): a line with growing totals for each new tag ws_perf writes
+SREQ=$B/stats-request; : > "$SREQ"
+( last=""; n=0; while sleep 0.02; do t=$(cat "$SREQ" 2>/dev/null); [ -z "$t" ] || [ "$t" = "$last" ] && continue; last=$t; n=$((n + 1))
+    echo "pid $WSPID NVMTL: statsnow $t submits $((n * 100)) gpu $n gpu_ms $((n * 50)).0 fwm $n fwm_ms $((n * 10)).0 fwo 0 fwo_ms 0.0 tex $((n * 30)) tex_ms $((n * 6)).0 dset $((n * 400)) stex 0 stex_ms 0.0 rpipe 0 rpipe_ms 0.0 xlate 0 xlate_ms 0.0 lowmiss 0 syncin_kb 0 cwait $n cwait_ms $((n * 7)).0" >> "$PL"; done ) & SNPID=$!
 ( while sleep 2; do echo "pid 156 NVMTL: stats10 $(date +%T) 10.0s | fc req 3 1ms: memo 3 disk 0 0ms miss 0 0ms bypass 0 | syncin 120 2400KB | gpu 1200 busy 3100ms (31%) max 9.2ms over8ms 4 | queue avg 0.40ms max 6.1ms | seen after avg 0.20ms | fence waits main 3 5ms other 900 2400ms" >> "$PL"; done ) & STATSPID=$!
 # nullarc_logs' stand-in: the files into a folder of their own, its path on the last line as the real one prints it
 printf '#!/bin/bash\nd=%s/saved/$(date +%%s%%N)-$1; shift; mkdir -p "$d"; for f; do [ -f "$f" ] && cp "$f" "$d/"; done\necho "logs: $d"\n' "$B" > "$B/stick/nullarc/gpu/nullarc_logs.sh"
 cd "$R"
+# Round 84: W4's comparison within one boot, nothing by hand
+ab_checks() {
+    : > "$B/actions.log"
+    FAKE_FAST=1 WS_STATS_REQ=$SREQ WS_PLUGIN_LOG=$PL HOME=$B/home PATH=$B/fake:$PATH setsid bash "$B/stick/nullarc/gpu/ws_perf.sh" ab < /dev/null > "$B/outab.txt" 2>&1
+    grep -E '^== composite marks|^-- (on1|prof-on)-' "$B/outab.txt" | cut -c1-110 | head -14
+    check "ab: marks off for the warm-up, off/on/off/on, off/on with profiles, off at the end and again on the way out" "[ \"\$(sed -n 's/^sysctl -w debug.phx_surfmark=//p' $B/actions.log | tr -d '\n')\" = 001010100 ]"
+    check "ab: 5 passes of 6 scenarios with short cycles, 2 of 4 with profiles" "[ \$(grep -c '^-- ' $B/outab.txt) = 38 ] && [ \$(grep -c '^-- on2-' $B/outab.txt) = 6 ] && [ \$(grep -c '^-- prof-on-' $B/outab.txt) = 4 ] && grep -q '^-- prof-on-minimize (9 s' $B/outab.txt && grep -q '^-- off1-missioncontrol (8 s' $B/outab.txt && grep -q '^-- on1-launchpad-folder (10 s' $B/outab.txt"
+    check "ab: profiles only in the profile passes" "[ \$(grep -c 'profile: sample-ws-prof-' $B/outab.txt) = 8 ] && [ \$(grep -c 'profile: sample-ws-' $B/outab.txt) = 8 ]"
+    check "ab: no exact mode, no manual part, no video, no idle" "! grep -qE '^-- (f1-exact|idle)|your part|vplay' $B/outab.txt"
+    check "ab: the window dragged in each of the 7 passes from its top edge, and put back; it moved" "[ \$(grep -c 'uiauto drag 1950 660 500 250 9' $B/actions.log) = 7 ] && ! grep -q 'the drag left' $B/outab.txt"
+    check "ab: scene_up and each of the 7 passes put the scene's windows in their places, in order, and each drag puts its window back" "[ \$(grep -c 'set bounds of w to {200, 150, 1300, 900}' $B/actions.log) = 8 ] && [ \$(grep -c 'set bounds of w to {1400, 650, 2500, 1400}' $B/actions.log) = 15 ] && ! grep -q 'the scene lost' $B/outab.txt"
+    check "ab: minimize raises its own window before each Cmd-M; every close (7 of minimize, 3 of the scene) raises its window first" "[ \$(grep -c 'uiauto key 46 cmd' $B/actions.log) = 14 ] && [ \$(grep -c 'set index of w to 1' $B/actions.log) = 52 ] && [ \$(grep -c 'set index of w to 1 .*close window 1' $B/actions.log) = 10 ] && [ \$(grep -c 'close window 1' $B/actions.log) = 10 ] && ! grep -q 'scenario.s command failed' $B/outab.txt"
+    check "ab: the scene once, undone once, Terminal back in front" "[ \$(grep -c '^== fixed scene' $B/outab.txt) = 1 ] && [ \$(grep -c 'set visible of process \"Safari\" to true' $B/actions.log) = 1 ] && [ \$(grep -c 'Terminal\" to activate' $B/actions.log) = 1 ]"
+    check "ab: the report says how many other Finder windows were open" "grep -q 'other Finder windows open before it: 2' $B/outab.txt"
+    check "ab: the marks in each scenario, the report's wait per frame by tag" "grep -q 'composite marks 0, waits 0' $B/outab.txt && grep -qE '^   on2-drag +[0-9]+ frames \\| per frame: main thread waits [0-9.]+ ms, textures' $B/outab.txt && grep -q 'syncin 0 KB' $B/outab.txt"
+    check "ab: logs saved, done" "grep -q '^logs: ' $B/outab.txt && grep -q '^== done' $B/outab.txt"
+    : > "$B/actions.log"
+    FAKE_NO52=1 WS_STATS_REQ=$SREQ WS_PLUGIN_LOG=$PL HOME=$B/home PATH=$B/fake:$PATH setsid bash "$B/stick/nullarc/gpu/ws_perf.sh" ab < /dev/null > "$B/outab2.txt" 2>&1
+    check "ab with a PhxBringup before 52: stops and says what to do, nothing on the screen touched, no marks set" "grep -q 'STOP: this PhxBringup has no debug.phx_surfmark' $B/outab2.txt && ! grep -q '^-- ' $B/outab2.txt && ! grep -q 'make new Finder window' $B/actions.log && ! grep -q phx_surfmark= $B/actions.log"
+    FAKE_FAST=1 FAKE_DRAG_STUCK=1 WS_STATS_REQ=$SREQ WS_PLUGIN_LOG=$PL HOME=$B/home PATH=$B/fake:$PATH setsid bash "$B/stick/nullarc/gpu/ws_perf.sh" quick < /dev/null > "$B/outab3.txt" 2>&1
+    FAKE_FAST=1 FAKE_NOTHING_TO_HIDE=1 WS_STATS_REQ=$SREQ WS_PLUGIN_LOG=$PL HOME=$B/home PATH=$B/fake:$PATH setsid bash "$B/stick/nullarc/gpu/ws_perf.sh" quick < /dev/null > "$B/outab6.txt" 2>&1
+    check "nothing to hide: said so, runs to the end, logs saved" "grep -q '^== fixed scene: hid nothing' $B/outab6.txt && grep -q '^== done' $B/outab6.txt && grep -q '^logs: ' $B/outab6.txt"
+    check "a drag that moved nothing says so" "grep -A8 '^-- drag' $B/outab3.txt | grep -q 'the drag left the window at {1400, 650, 2500, 1400}'"
+    : > "$B/actions.log"
+    FAKE_FAST=1 FAKE_SCENE_LOST=1 WS_STATS_REQ=$SREQ WS_PLUGIN_LOG=$PL HOME=$B/home PATH=$B/fake:$PATH setsid bash "$B/stick/nullarc/gpu/ws_perf.sh" quick < /dev/null > "$B/outab4.txt" 2>&1
+    check "a scene that lost a window says so, and the drag is skipped with its reason" "grep -q '!! the scene lost Finder window 103' $B/outab4.txt && grep -q '^-- drag skipped: Finder did not say' $B/outab4.txt"
+    : > "$B/actions.log"
+    FAKE_FAST=1 FAKE_MINI_FAIL=1 WS_STATS_REQ=$SREQ WS_PLUGIN_LOG=$PL HOME=$B/home PATH=$B/fake:$PATH setsid bash "$B/stick/nullarc/gpu/ws_perf.sh" ab < /dev/null > "$B/outab5.txt" 2>&1
+    check "ab: a scenario that fails in the warm-up stops the test; its window closed, no Cmd-M, the marks and the scene put back" "grep -q 'STOP: a scenario.s command failed in the warm-up' $B/outab5.txt && ! grep -q '^-- off1-' $B/outab5.txt && grep -q 'first window whose id is 104.*close window 1' $B/actions.log && ! grep -q 'uiauto key 46 cmd' $B/actions.log && grep -q 'sysctl -w debug.phx_surfmark=0' $B/actions.log && grep -q 'set visible of process \"Safari\" to true' $B/actions.log"
+}
+case ${WS_BENCH_ONLY:-} in tail|main) ;; *) ab_checks;; esac
+if [ "${WS_BENCH_ONLY:-}" = ab ]; then
+    kill $WSPID $STATSPID $SNPID 2>/dev/null
+    echo "ws_perf_bench (ab only): $([ $fails = 0 ] && echo PASS || echo "FAILED ($fails)")"
+    exit $fails
+fi
+if [ "${WS_BENCH_ONLY:-}" != tail ]; then
 : > "$B/actions.log"
-WS_PLUGIN_LOG=$PL HOME=$B/home PATH=$B/fake:$PATH setsid bash "$B/stick/nullarc/gpu/ws_perf.sh" < /dev/null > "$B/out.txt" 2>&1
+WS_STATS_REQ=$SREQ WS_PLUGIN_LOG=$PL HOME=$B/home PATH=$B/fake:$PATH setsid bash "$B/stick/nullarc/gpu/ws_perf.sh" < /dev/null > "$B/out.txt" 2>&1
 grep -E '^--|^   (frames|display|Window|profile|gaps)|^==|^   [a-z-]+ +fps' "$B/out.txt" | head -60
 L=$(sed -n 's/^logs: //p' "$B/out.txt" | tail -1)
-check "7 automatic scenarios measured, F1c exact mode the last (the vplay ones skipped: no vplay here)" "[ \$(grep -c '^-- ' $B/out.txt) = 7 ] && grep -q '^-- f1-exact (10 s' $B/out.txt && grep -q 'no /usr/local/bin/vplay' $B/out.txt"
+check "8 automatic scenarios measured, F1c exact mode the last (the vplay ones skipped: no vplay here)" "[ \$(grep -c '^-- ' $B/out.txt) = 8 ] && grep -q '^-- f1-exact (10 s' $B/out.txt && grep -q 'no /usr/local/bin/vplay' $B/out.txt"
 check "F1c: exact mode switched on for 12 s and off again, its tallies shown" "grep -q 'sysctl -w debug.phxvm_fault_sync=12' $B/actions.log && grep -q 'sysctl -w debug.phxvm_fault_sync=0' $B/actions.log && grep -q '^   exact mode (debug.phxvm_fault_sync): 900 gfx' $B/out.txt && grep -qE '^ +8 +no +yes +700 +200' $B/out.txt"
 check "F1c: the hunt run after the logs were saved, written next to them with its start and end, result shown" "grep -q '^== F1c hunt: hits: 1 (as an address 1' $B/out.txt && grep -q '^== all done: the window may be closed' $B/out.txt && grep -q '^hunt started' '$L/gpu-fault-hunt.txt' && grep -q '^hit 0x002575100 address' '$L/gpu-fault-hunt.txt' && grep -q '^hunt ended' '$L/gpu-fault-hunt.txt'"
 check "fps near 120, pipe 2.80 ms per frame" "grep -A1 '^-- idle' $B/out.txt | grep -qE 'frames: [0-9]+ = 1(1[5-9]|2[0-5])\.[0-9] fps' && grep -q 'SDMA copy+flip 2.80 ms/frame' $B/out.txt"
-check "profiles taken where asked (fpsanim, missioncontrol, launchpad, launchpad-folder, minimize)" "[ \$(grep -c 'profile: sample-ws-' $B/out.txt) = 5 ]"
+check "profiles taken where asked (fpsanim, missioncontrol, launchpad, launchpad-folder, minimize, drag)" "[ \$(grep -c 'profile: sample-ws-' $B/out.txt) = 6 ]"
 check "Mission Control toggled 3 times; Launchpad 3 times plus 3 for the folder" "[ \$(grep -c \"open -a Mission Control\" $B/actions.log) = 6 ] && [ \$(grep -c 'open -a Launchpad' $B/actions.log) = 9 ]"
 check "the folder: clicked at the calibrated point 3 times, Escape twice each" "[ \$(grep -c 'uiauto click 640 400' $B/actions.log) = 3 ] && [ \$(grep -c 'uiauto key 53' $B/actions.log) = 6 ]"
 check "minimize: a Finder window, Cmd-M and Finder's reopen 3 times, closed" "[ \$(grep -c 'uiauto key 46 cmd' $B/actions.log) = 3 ] && [ \$(grep -c 'osascript.*reopen' $B/actions.log) = 3 ] && grep -q 'osascript.*make new Finder window' $B/actions.log && grep -q 'osascript.*close window 1' $B/actions.log"
@@ -94,8 +147,16 @@ check "the plugin's stats10 lines collected from the run only" "grep -q '^== the
 check "WindowServer's Mesa cache: the plugin's line found, its files counted" "grep -q \"Mesa shader cache: $B/mesacache (uid 88 euid 88\" $B/out.txt && grep -qE '^   2 files, [0-9]+ KB, of them written since boot: 2; in it: mesa_shader_cache' $B/out.txt"
 check "the GPU view: one line per stats10, starting at the GPU fields" "grep -q '^== the GPU in WindowServer' $B/out.txt && grep -qE '^   [0-9:]{8} gpu 1200 busy 3100ms \(31%\) max 9.2ms over8ms 4 \| queue avg 0.40ms' $B/out.txt"
 check "frame completion: the plugin's line shown" "grep -q '^== WindowServer frame completion: the swap waits in NVAccel' $B/out.txt"
+check "round 83: the fixed scene - other apps hidden (not Terminal, Finder, Dock), 3 Finder windows at fixed places, all undone" "grep -q 'set visible of process \"Safari\" to false' $B/actions.log && grep -q 'set visible of process \"Mail\" to false' $B/actions.log && ! grep -q 'process \"Dock\" to false' $B/actions.log && ! grep -q 'process \"Terminal\" to false' $B/actions.log && [ \$(grep -c 'set bounds of w to {' $B/actions.log) = 7 ] && [ \$(grep -c 'first window whose id is 10[123].*close window 1' $B/actions.log) = 3 ] && grep -q 'set visible of process \"Safari\" to true' $B/actions.log && grep -q '^== fixed scene: hid Safari|Mail; Finder windows 101 102 103 of /System/Applications; other Finder windows open before it: 2; windows on screen now: 4+1+0' $B/out.txt"
+check "round 83: per frame, by scenario, from the statsnow totals" "grep -q '^== the plugin in WindowServer per frame, by scenario' $B/out.txt && grep -qE '^   missioncontrol +[0-9]+ frames \| per frame: main thread waits [0-9.]+ ms, textures [0-9.]+ \([0-9.]+ ms\), descriptor sets [0-9.]+, submits [0-9.]+, GPU [0-9.]+ ms, fence waits main [0-9.]+ ms' $B/out.txt && ! grep -q 'missioncontrol .*no statsnow lines' $B/out.txt"
+check "round 81: the latest texture recycle and sampler cache counts shown" "grep -q '^   texture recycle: 40 new, 984 recycled' $B/out.txt && ! grep -q '^   texture recycle: 64 new' $B/out.txt && grep -q '^   sampler cache: 512 hits, 6 distinct' $B/out.txt"
 check "the plugin's cache lines shown, the pipeline file looked at" "grep -q '   pcache: ON - .*812 KB loaded' $B/out.txt && grep -q '   lowering cache: on disk' $B/out.txt && grep -q '   the file now: ' $B/out.txt"
 check "the script did not hang on its keep-alive loop and cleaned up" "grep -q '== done' $B/out.txt && ! ls -d /tmp/wsperf.* >/dev/null 2>&1"
+if [ "${WS_BENCH_ONLY:-}" = main ]; then
+    kill $WSPID $STATSPID $SNPID 2>/dev/null
+    echo "ws_perf_bench (main only): $([ $fails = 0 ] && echo PASS || echo "FAILED ($fails)")"
+    exit $fails
+fi
 echo "## booted 9 min 50 s ago: waits ~10 s for the 10 min, then measures (automatic part)"
 t0=$(date +%s)
 FAKE_BOOT_AGO=590 WS_PLUGIN_LOG=$PL HOME=$B/home PATH=$B/fake:$PATH script -q -c "bash $B/stick/nullarc/gpu/ws_perf.sh auto" /dev/null < /dev/null > "$B/out3.txt" 2>&1
@@ -116,6 +177,7 @@ echo "## calibrate: Enter typed while Terminal has the keyboard, then Launchpad,
 check "calibrate: the minimize script tried once and reported" "grep -aq 'minimize: a Finder window went to the Dock and back' $B/out7.txt"
 check "calibrate: position saved, Launchpad opened and closed, 6 ticks, no scenario run" "[ \"\$(cat $B/home3/gpu/launchpad_folder.pos 2>/dev/null)\" = '640 400' ] && [ \$(grep -c 'open -a Launchpad' $B/actions.log) = 2 ] && [ \$(grep -c 'Tink' $B/actions.log) = 6 ] && grep -q 'Hero' $B/actions.log && ! grep -aq '^-- idle' $B/out7.txt"
 check "calibrate: Launchpad opened only after the Enter (the key went to Terminal)" "grep -aq 'press Enter: Launchpad opens' $B/out7.txt && [ \"\$(grep -m1 -n 'Glass' $B/actions.log | cut -d: -f1)\" -gt \"\$(grep -m1 -n 'open -a Launchpad' $B/actions.log | cut -d: -f1)\" ]"
+fi   # WS_BENCH_ONLY=tail
 FAKE_BOOT_AGO=590 WS_PLUGIN_LOG=$PL HOME=$B/home PATH=$B/fake:$PATH timeout 60 script -q -c "bash $B/stick/nullarc/gpu/ws_perf.sh" /dev/null < <(sleep 40; printf '\n\n\n') > "$B/out4.txt" 2>&1
 check "full mode: waited for the 10 min, then started by itself" "grep -aq 'waiting until 10 min after boot' $B/out4.txt && grep -aq 'starts in 0:0' $B/out4.txt && grep -aq '^-- idle' $B/out4.txt && ! grep -aq 'measured [0-9] min after boot' $B/out4.txt"
 
@@ -126,10 +188,9 @@ echo "## the manual part, under a pseudo-terminal, three Enters typed"
 grep -aE '^-- |^>>|phase over|GO' "$B/out2.txt" | tr -d '\r' | head -20
 check "three 30 s phases measured, each with a profile from second 10" "[ \$(grep -ac '^-- \(drag-windows\|launchpad-folders\|free\) (30 s' $B/out2.txt) = 3 ] && [ \$(grep -ac 'profile: sample-ws-\(drag-windows\|launchpad-folders\|free\)' $B/out2.txt) = 3 ]"
 check "sounds: countdown, start and end of each phase" "[ \$(grep -c 'Tink' $B/actions.log) = 9 ] && [ \$(grep -c 'Glass' $B/actions.log) = 3 ] && [ \$(grep -c 'Hero' $B/actions.log) = 3 ]"
-echo "## quick: booted 9 min 50 s ago, no wait; 6 automatic scenarios, then one phase (one Enter typed)"
-( sleep 80; printf '\n'; sleep 50 ) |
-    FAKE_BOOT_AGO=590 WS_PLUGIN_LOG=$PL HOME=$B/home PATH=$B/fake:$PATH timeout 220 script -q -c "bash $B/stick/nullarc/gpu/ws_perf.sh quick" /dev/null > "$B/out5.txt" 2>&1
-check "quick: no wait, 7 automatic scenarios, 1 phase of 30 s, done" "! grep -aq 'waiting until 10 min' $B/out5.txt && [ \$(grep -ac '^-- \(idle\|fpsanim\|missioncontrol\|launchpad\|launchpad-folder\|minimize\|f1-exact\) (' $B/out5.txt) = 7 ] && [ \$(grep -ac '^-- [a-z0-9-]* (30 s' $B/out5.txt) = 1 ] && grep -aq '== done' $B/out5.txt"
-kill $WSPID $STATSPID 2>/dev/null
+echo "## quick: booted 9 min 50 s ago, no wait; 8 automatic scenarios, nothing by hand"
+FAKE_BOOT_AGO=590 WS_PLUGIN_LOG=$PL HOME=$B/home PATH=$B/fake:$PATH timeout 220 script -q -c "bash $B/stick/nullarc/gpu/ws_perf.sh quick" /dev/null < /dev/null > "$B/out5.txt" 2>&1
+check "quick: no wait, 8 automatic scenarios with the drag, no phase, done" "! grep -aq 'waiting until 10 min' $B/out5.txt && [ \$(grep -ac '^-- ' $B/out5.txt) = 8 ] && grep -aq '^-- drag (8 s' $B/out5.txt && ! grep -aqE 'your part|^>>|phase over' $B/out5.txt && grep -aq '^== done' $B/out5.txt"
+kill $WSPID $STATSPID $SNPID 2>/dev/null
 echo "ws_perf_bench: $([ $fails = 0 ] && echo PASS || echo "FAILED ($fails)")"
 exit $fails

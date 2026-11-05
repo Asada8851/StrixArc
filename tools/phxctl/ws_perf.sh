@@ -13,8 +13,12 @@
 # from WindowServer's plugin log (an instrumented NVMTLDriver writes them; scenarios carry their clock time to match).
 # Run: bash gpu/ws_perf.sh (go.sh does)  ->  logs on the USB stick (nullarc_logs/<time>-wsperf)
 #      bash gpu/ws_perf.sh auto   only the automatic part
-#      bash gpu/ws_perf.sh quick  ~3 min: no wait after boot, idle / fpsanim / Mission Control / Launchpad / a Launchpad
-#                                 folder / minimizing a window, then one 30 s phase of yours
+#      bash gpu/ws_perf.sh quick  ~2 min: no wait after boot, nothing by hand: idle / fpsanim / Mission Control / Launchpad /
+#                                 a Launchpad folder / minimizing a window / dragging a window (uiauto, a fixed path)
+#      bash gpu/ws_perf.sh ab     ~8 min, nothing by hand, W4's comparison within one boot (PhxBringup 52+): a pass to warm
+#                                 the shaders up, then composite marks off / on / off / on, then a pass of each with
+#                                 profiles (the profiler slows WindowServer down, so the others run without it). Tags
+#                                 warm-, off1-, on1-, off2-, on2-, prof-off-, prof-on-. The marks end up off.
 #      bash gpu/ws_perf.sh calibrate   once: where the Launchpad folder is (Enter, then hover it for 6 s), and the permissions the
 #                                 automatic folder and minimize scenarios need (macOS asks: Accessibility, Finder)
 # The scenarios the user found slow (2026-11-03): opening a folder in Launchpad (uiauto clicks the calibrated point, then
@@ -32,8 +36,15 @@ LOGS=~/gpu/nullarc_logs.sh; [ -f "$HERE/nullarc_logs.sh" ] && LOGS="$HERE/nullar
 ANIM=~/gpu/metal/fpsanim; [ -x "$HERE/../metal/fpsanim" ] && ANIM=$(cd "$HERE/../metal" && pwd)/fpsanim
 T=$(mktemp -d /tmp/wsperf.XXXXXX)
 say() { echo "$*" | tee -a "$LOG"; }
+# round 83: the plugin's running totals at each scenario's start and end (statsnow lines in its log): a new tag in this
+# file makes WindowServer's plugin write one at its next submission
+SREQ=${WS_STATS_REQ:-/tmp/nvmtl-stats-request}
+stats_req() { echo "$1" > "$SREQ" 2>/dev/null; chmod 644 "$SREQ" 2>/dev/null; }
 finish() {
     local line d=""
+    set +u   # nothing here may end the script before the logs are saved
+    [ -n "$MARKS_SET" ] && sudo -n sysctl -w debug.phx_surfmark=0 >/dev/null 2>&1
+    [ -n "$SCENE_IDS$SCENE_HID" ] && scene_down
     line=$(bash "$LOGS" wsperf "$LOG" "$T"/*.log "$T"/*.bin | tail -1)
     echo "$line" | tee -a "$LOG"
     case $line in "logs: "*) d=${line#logs: };; esac
@@ -53,6 +64,7 @@ finish() {
     fi
     rm -rf "$T"
 }
+MARKS_SET=""; SCENE_IDS=""; SCENE_HID=""
 trap finish EXIT
 ioreg -rc PhxAMDFB -d0 | grep -q PhxAMDFB || { say "STOP: PhxAMDFB does not have the panel on this boot (not an M2 boot)"; exit 1; }
 sudo -v || exit 1
@@ -60,7 +72,7 @@ sudo -v || exit 1
 trap 'kill $KEEP 2>/dev/null; finish' EXIT
 
 K="nvaccel_iop_ok nvaccel_iop_gap1 nvaccel_iop_gap2 nvaccel_iop_gap3 nvaccel_iop_gap4 nvaccel_iop_phase_us_sum
-   nvaccel_iop_copy_skip nvaccel_iop_blank nvaccel_iop_fail phxfb_vbl_n nvaccel_surface_gpu_waits
+   nvaccel_iop_copy_skip nvaccel_iop_blank nvaccel_iop_fail phxfb_vbl_n nvaccel_surface_gpu_marks nvaccel_surface_gpu_waits
    nvaccel_surface_gpu_timeouts nvaccel_iop_gpu_copies nvaccel_iop_gpu_fail nvaccel_iop_gpu_busy phxscanout_copies
    phxscanout_us_sum phxscanout_moving phxscanout_gpuwait_us phxscanout_gpulate phxvcn_sem_miss"
 snap() { for k in $K; do printf '%s=%s ' "$k" "$(sysctl -n debug.$k 2>/dev/null || echo 0)"; done; }
@@ -75,6 +87,7 @@ beep() { afplay "/System/Library/Sounds/$1.aiff" >/dev/null 2>&1 & }
 measure() {
     local tag=$1 s=$2 prof=$3 cmd=$4 a b w0 w1 m0 m1 per="" f0 f1 i job="" sp="" t0
     t0=$(date '+%T')
+    stats_req "s-$tag"
     [ -n "$cmd" ] && { bash -c "$cmd" > "$T/cmd-$tag.log" 2>&1 & job=$!; }
     sleep 0.5
     a=$(snap); w0=$(cputime "$WS"); m0=$(sysctl -n debug.nvaccel_iop_copy_us_max 2>/dev/null || echo 0)
@@ -90,6 +103,7 @@ measure() {
         sleep 1
         f1=$(sysctl -n debug.nvaccel_iop_ok 2>/dev/null || echo 0); per="$per $((f1 - f0))"; f0=$f1
     done
+    stats_req "e-$tag"
     b=$(snap); w1=$(cputime "$WS"); m1=$(sysctl -n debug.nvaccel_iop_copy_us_max 2>/dev/null || echo 0)
     [ -n "$job" ] && wait $job 2>/dev/null
     [ -n "$sp" ] && wait $sp 2>/dev/null
@@ -99,12 +113,13 @@ measure() {
     say "   frames: $fr = $(avg $fr $s 1 %.1f) fps (refresh $(avg $D_phxfb_vbl_n $s 1 %.1f)/s); second by second:$per"
     say "   gaps in refreshes: 1: $D_nvaccel_iop_gap1  2: $D_nvaccel_iop_gap2  3: $D_nvaccel_iop_gap3  4+: $D_nvaccel_iop_gap4; frame start after its tick $(avg $D_nvaccel_iop_phase_us_sum $gaps) ms"
     say "   display pipe: SDMA copy+flip $(avg $D_phxscanout_us_sum $D_phxscanout_copies) ms/frame, of it waiting for the GPU $(avg $D_phxscanout_gpuwait_us $D_phxscanout_copies) ms (late $D_phxscanout_gpulate); dropped busy $D_nvaccel_iop_gpu_busy (still drawn $D_phxscanout_moving), refused $D_nvaccel_iop_gpu_fail, skipped $D_nvaccel_iop_copy_skip"
-    say "   WindowServer: CPU $(awk -v a=${w0:-0} -v b=${w1:-0} -v s=$s 'BEGIN { printf "%.0f", (b - a) / s * 100 }') % of a core, composite waits $D_nvaccel_surface_gpu_waits (timeouts $D_nvaccel_surface_gpu_timeouts); MMHUB flushes $D_phxvcn_sem_miss"
+    say "   WindowServer: CPU $(awk -v a=${w0:-0} -v b=${w1:-0} -v s=$s 'BEGIN { printf "%.0f", (b - a) / s * 100 }') % of a core, composite marks $D_nvaccel_surface_gpu_marks, waits $D_nvaccel_surface_gpu_waits (timeouts $D_nvaccel_surface_gpu_timeouts); MMHUB flushes $D_phxvcn_sem_miss"
     [ "$m1" -gt "$m0" ] && say "   !! a frame copy took $(( m1 / 1000 )) ms (the slowest since boot)"
     [ -s "$T/sample-dock-$tag.log" ] && say "   Dock profile: sample-dock-$tag.log"
     grep -qiE 'execution error|not allowed|not authori|error' "$T/cmd-$tag.log" 2>/dev/null &&
         say "   !! the scenario's command failed: $(grep -iE 'error|not allowed|not authori' "$T/cmd-$tag.log" | head -1 | cut -c1-160)"
     [ "$prof" != 0 ] && [ -s "$T/sample-ws-$tag.log" ] && say "   profile: sample-ws-$tag.log ($(sed -n '/^Sort by top of stack/,/^Binary/p' "$T/sample-ws-$tag.log" | grep -E '\(in ' | grep -vE 'cvwait|semaphore_|workq|mach_msg2_trap|__semwait|kevent' | head -3 | sed 's/^ *//; s/  */ /g' | cut -c1-60 | tr '\n' ';'))"
+    echo "$tag $fr" >> "$T/frames.txt"
     echo "$tag fps=$(avg $fr $s 1 %.1f) ws_cpu=$(awk -v a=${w0:-0} -v b=${w1:-0} -v s=$s 'BEGIN { printf "%.0f", (b - a) / s * 100 }') pipe_ms=$(avg $D_phxscanout_us_sum $D_phxscanout_copies) gaps=$D_nvaccel_iop_gap1/$D_nvaccel_iop_gap2/$D_nvaccel_iop_gap3/$D_nvaccel_iop_gap4" >> "$T/summary.log"
 }
 
@@ -117,11 +132,30 @@ say "   uptime $(uptime | sed 's/.*up \([^,]*\),.*/\1/'), WindowServer CPU since
 UI=""; for u in "$HERE/uiauto" "$HERE/../metal/uiauto"; do [ -f "$u" ] && { cp "$u" "$T/uiauto" && chmod +x "$T/uiauto" &&
     xattr -d com.apple.quarantine "$T/uiauto" 2>/dev/null; UI=$T/uiauto; break; }; done
 POS=~/gpu/launchpad_folder.pos
+# Finder answers -10010 to "close (every window whose id is N)" (rounds 83-86: the scene's windows stayed open, and in round
+# 85 minimize's piled up, one a pass, under the measurements). Only statements that have worked on the Mac here: the window
+# by its id into a variable, raised, closed as window 1 once that is surely it (round 84's bare "close window 1" took a window
+# of the scene).
+close_finder_window() {
+    osascript -e 'tell application "Finder"' -e "set w to (first window whose id is $1)" -e 'set index of w to 1' \
+              -e "if id of window 1 is not $1 then error \"window $1 is not in front\"" -e 'close window 1' -e 'end tell'
+}
 # a Finder window to the Dock and back, <n> times: Cmd-M (uiauto), then Finder's reopen, which brings back its minimized
-# window as a click on its Dock icon does. No Cmd-M when Finder could not be brought to the front (it would hit Terminal)
-FINDER="osascript -e 'tell application \"Finder\"' -e 'make new Finder window' -e 'activate' -e 'end tell'"
+# window as a click on its Dock icon does. No Cmd-M when Finder could not bring the window to the front (it would hit
+# another window, or Terminal). Closed however the scenario ends.
+FINDER="osascript -e 'tell application \"Finder\"' -e 'set w to make new Finder window' -e 'activate' -e 'get id of w' -e 'end tell'"
 minimize_cmd() {
-    echo "$FINDER || exit 1; sleep 1.2; for i in \$(seq $1); do '$UI' key 46 cmd; sleep 1.6; osascript -e 'tell application \"Finder\"' -e 'reopen' -e 'activate' -e 'end tell'; sleep 1.6; done; osascript -e 'tell application \"Finder\" to close window 1'"
+    cat <<EOF
+$(declare -f close_finder_window)
+fid=\$($FINDER) || exit 1
+trap 'close_finder_window \$fid' EXIT
+sleep 1.2
+for i in \$(seq $1); do
+    osascript -e 'tell application "Finder"' -e "set w to (first window whose id is \$fid)" -e 'set index of w to 1' -e 'end tell' || exit 1
+    '$UI' key 46 cmd; sleep 1.6
+    osascript -e 'tell application "Finder"' -e 'reopen' -e 'activate' -e 'end tell'; sleep 1.6
+done
+EOF
 }
 # how many of Finder's windows are minimized now (System Events: macOS asks once to let Terminal control it). Counted
 # over every window: round 78's calibrate asked "window 1" and got another, unminimized window (false, false) while the
@@ -132,9 +166,9 @@ if [ "${1:-}" = calibrate ]; then
     [ -n "$UI" ] || { say "STOP: no uiauto next to this script"; exit 1; }
     "$UI" check | tee -a "$LOG"
     # the minimize scenario once, checked: macOS asks to let Terminal control Finder and System Events the first time
-    m0=$(minimized); bash -c "$FINDER" >/dev/null 2>&1; sleep 1.2; "$UI" key 46 cmd; sleep 1.6; m1=$(minimized)
+    m0=$(minimized); fid=$(bash -c "$FINDER" 2>/dev/null); sleep 1.2; "$UI" key 46 cmd; sleep 1.6; m1=$(minimized)
     osascript -e 'tell application "Finder"' -e 'reopen' -e 'activate' -e 'end tell' >/dev/null 2>&1; sleep 1.6; m2=$(minimized)
-    osascript -e 'tell application "Finder" to close window 1' >/dev/null 2>&1
+    close_finder_window "$fid" >/dev/null 2>&1
     if [ "$m1" -gt "$m0" ] 2>/dev/null && [ "$m2" -lt "$m1" ] 2>/dev/null; then say "   minimize: a Finder window went to the Dock and back"
     else say "   !! minimize: minimized Finder windows before $m0, after Cmd-M $m1, after reopen $m2 (want one more, then one less) - allow Terminal to control Finder and System Events (System Settings > Privacy & Security > Automation) and run calibrate again"; fi
     # Enter while Terminal still has the keyboard: once Launchpad is open, a key would go to it (Return opens an app).
@@ -171,42 +205,145 @@ if [ "$UPMIN" -lt 10 ] && [ -n "${BOOTS:-}" ] && { : > /dev/tty; } 2>/dev/null &
     printf '\n' > /dev/tty
 fi
 UPMIN=999; [ -n "${BOOTS:-}" ] && UPMIN=$(( ( $(date +%s) - BOOTS ) / 60 ))
-[ "$UPMIN" -lt 10 ] && [ "$MODE" != quick ] && say "!! measured $UPMIN min after boot: cold shader caches mix in"
-say "== automatic part: hands off the mouse and keyboard ($([ "$MODE" = quick ] && echo '~30 s' || echo '~2.5 min'))"
-measure idle 8 0 ""
-[ -x "$ANIM" ] && measure fpsanim 8 1 "'$ANIM' 10"
-# Mission Control and Launchpad toggle when opened again (as their keys do); each cycle in, wait, out, wait
-measure missioncontrol 12 1 "for i in 1 2 3; do open -a 'Mission Control'; sleep 2; open -a 'Mission Control'; sleep 1.8; done"
-measure launchpad 12 1 "for i in 1 2 3; do open -a Launchpad; sleep 2; open -a Launchpad; sleep 1.8; done"
-# a Launchpad folder opened and closed three times: Launchpad, a click on the calibrated folder, Escape (the folder),
-# Escape (Launchpad)
-if [ -n "$UI" ] && [ -s "$POS" ] && "$UI" check >/dev/null 2>&1; then
-    read -r FX FY < "$POS"
-    measure launchpad-folder 15 1 "for i in 1 2 3; do open -a Launchpad; sleep 1.5; '$UI' click $FX $FY; sleep 1.8; '$UI' key 53; sleep 1; '$UI' key 53; sleep 0.8; done"
+[ "$UPMIN" -lt 10 ] && [ "$MODE" != quick ] && [ "$MODE" != ab ] && say "!! measured $UPMIN min after boot: cold shader caches mix in"
+# Round 83: the same scene in every run, so that rounds compare - other apps hidden (Terminal and Finder stay), three
+# Finder windows of /System/Applications at fixed places; all of it undone after the automatic part. Round 82 showed
+# the open windows moved texture creation alone between 0.17 and 0.64 ms a frame with one and the same plugin.
+SCENE_IDS=""; SCENE_HID=""; SCENE_PLACES=()
+scene_up() {
+    local names n id others
+    others=$(osascript -e 'tell application "Finder" to count windows' 2>/dev/null) || others="?"
+    names=$(osascript -e 'tell application "System Events" to get name of every process whose visible is true and background only is false' 2>/dev/null) || {
+        say "== fixed scene: not set up (System Events not allowed: run 'bash gpu/ws_perf.sh calibrate')"; return; }
+    IFS=, read -r -a _apps <<< "$names"
+    for n in ${_apps[@]+"${_apps[@]}"}; do n=${n# }; case $n in Terminal|Finder|Dock|SystemUIServer|ControlCenter|WindowManager|"Notification Center"|loginwindow|"") ;; *)
+        osascript -e "tell application \"System Events\" to set visible of process \"$n\" to false" >/dev/null 2>&1 && SCENE_HID="$SCENE_HID|$n" ;; esac; done
+    for b in "200, 150, 1300, 900" "800, 400, 1900, 1150" "1400, 650, 2500, 1400"; do
+        id=$(osascript -e 'tell application "Finder"' -e 'set w to make new Finder window' \
+                       -e 'set target of w to (POSIX file "/System/Applications" as alias)' -e "set bounds of w to {$b}" \
+                       -e 'set current view of w to icon view' -e 'get id of w' -e 'end tell' 2>/dev/null) && { SCENE_IDS="$SCENE_IDS $id"; SCENE_PLACES+=("$b"); }
+    done
+    sleep 1
+    say "== fixed scene: hid $([ -n "$SCENE_HID" ] && echo "${SCENE_HID#|}" || echo nothing); Finder windows$SCENE_IDS of /System/Applications; other Finder windows open before it: $others; windows on screen now: $(osascript -e 'tell application "System Events" to count (windows of (every process whose visible is true))' 2>/dev/null | tr -d ' ' | tr ',' '+')"
+}
+scene_down() {
+    local id n
+    for id in $SCENE_IDS; do close_finder_window "$id" >/dev/null 2>&1; done
+    # macOS's bash 3.2 with set -u: "${a[@]}" of an empty array is an unbound variable and ends the script (round 86: nothing
+    # to hide, and it ended here twice, the second time in finish, before the logs were saved)
+    IFS='|' read -r -a _apps <<< "${SCENE_HID#|}"
+    for n in ${_apps[@]+"${_apps[@]}"}; do [ -n "$n" ] && osascript -e "tell application \"System Events\" to set visible of process \"$n\" to true" >/dev/null 2>&1; done
+    pgrep -qx Terminal && osascript -e 'tell application "Terminal" to activate' >/dev/null 2>&1   # the drag brought Finder in front of it
+    SCENE_IDS=""; SCENE_HID=""
+}
+# Round 85: the scene as scene_up set it, before every pass: its windows in their places and order, Finder in front. Round
+# 84's scene lost a window halfway through, and the passes after it measured a lighter screen (Mission Control's descriptor
+# sets a frame: ~600, then ~370), which looked like the change under test.
+scene_reset() {
+    local i=0 id m
+    for id in $SCENE_IDS; do
+        osascript -e 'tell application "Finder"' -e 'activate' -e "set w to (first window whose id is $id)" -e 'set index of w to 1' \
+                  -e "set bounds of w to {${SCENE_PLACES[$i]}}" -e 'end tell' >/dev/null 2>&1 ||
+            say "!! the scene lost Finder window $id: this pass measures a lighter screen than the ones before it"
+        i=$((i + 1))
+    done
+    m=$(minimized); [ "${m:-0}" -gt 0 ] 2>/dev/null && say "!! $m Finder window(s) minimized at the start of this pass"
+    sleep 0.5
+}
+# Round 84: a window dragged by uiauto on a fixed path, so that this too compares between runs (by hand, round 83's drag
+# stopped after 18 s of 30): the scene's last Finder window by its top edge. uiauto ends 40,30 from where it began: the
+# window's place afterwards tells that the drag moved it at all, then it goes back.
+drag_scene() {
+    local tag=$1 pr=$2 id=${SCENE_IDS##* } b e x0 y0 x1 y1 ex ey
+    if [ -z "$UI" ] || [ -z "$id" ] || ! "$UI" check >/dev/null 2>&1; then
+        say "-- $tag skipped: no scene window, or uiauto cannot post events (run 'bash gpu/ws_perf.sh calibrate')"; return; fi
+    b=$(osascript -e 'tell application "Finder"' -e 'activate' -e "set w to (first window whose id is $id)" -e 'set index of w to 1' \
+                  -e 'get bounds of w' -e 'end tell' 2>/dev/null)
+    IFS=', ' read -r x0 y0 x1 y1 <<< "$b"
+    [ -n "${y1:-}" ] || { say "-- $tag skipped: Finder did not say where its window is ($b)"; return; }
+    sleep 0.5
+    measure "$tag" 8 "$pr" "'$UI' drag $(( (x0 + x1) / 2 )) $(( y0 + 10 )) 500 250 9"
+    e=$(osascript -e "tell application \"Finder\" to get bounds of (first window whose id is $id)" 2>/dev/null)
+    IFS=', ' read -r ex ey _ <<< "$e"
+    ex=$(( ${ex:-99999} - x0 - 40 )); ey=$(( ${ey:-99999} - y0 - 30 ))   # 1 point off is normal (round 84: 39, 30)
+    [ "${ex#-}" -le 2 ] && [ "${ey#-}" -le 2 ] || say "   !! the drag left the window at {$e}, not 40,30 from {$b}: the numbers above are not a drag"
+    osascript -e 'tell application "Finder"' -e "set w to (first window whose id is $id)" -e "set bounds of w to {$b}" -e 'end tell' >/dev/null 2>&1
+}
+# one pass of the automatic scenarios: <tag prefix> <profile 0/1> <cycles of each toggle> [only these scenarios]. Each
+# cycle in, wait, out, wait; Mission Control and Launchpad toggle when opened again (as their keys do).
+scenes() {
+    local p=$1 pr=$2 n=$3 only=${4:-}
+    wanted() { [ -z "$only" ] || case " $only " in *" $1 "*) return 0;; *) return 1;; esac; }
+    scene_reset
+    wanted fpsanim && [ -x "$ANIM" ] && measure "${p}fpsanim" 8 "$pr" "'$ANIM' 10"
+    wanted missioncontrol && measure "${p}missioncontrol" $((n * 4)) "$pr" "for i in \$(seq $n); do open -a 'Mission Control'; sleep 2; open -a 'Mission Control'; sleep 1.8; done"
+    wanted launchpad && measure "${p}launchpad" $((n * 4)) "$pr" "for i in \$(seq $n); do open -a Launchpad; sleep 2; open -a Launchpad; sleep 1.8; done"
+    # a Launchpad folder opened and closed: Launchpad, a click on the calibrated folder, Escape (the folder), Escape (Launchpad)
+    if wanted launchpad-folder; then
+        if [ -n "$UI" ] && [ -s "$POS" ] && "$UI" check >/dev/null 2>&1; then
+            read -r FX FY < "$POS"
+            measure "${p}launchpad-folder" $((n * 5)) "$pr" "for i in \$(seq $n); do open -a Launchpad; sleep 1.5; '$UI' click $FX $FY; sleep 1.8; '$UI' key 53; sleep 1; '$UI' key 53; sleep 0.8; done"
+        else
+            say "-- launchpad-folder skipped: run 'bash gpu/ws_perf.sh calibrate' once (the folder's place, the permission)"
+        fi
+    fi
+    # a Finder window minimized to the Dock and back (the genie animation both ways)
+    if wanted minimize; then
+        if [ -n "$UI" ] && "$UI" check >/dev/null 2>&1; then
+            measure "${p}minimize" $((n * 4 + 1)) "$pr" "$(minimize_cmd "$n")"
+        else
+            say "-- minimize skipped: uiauto cannot post keys (run 'bash gpu/ws_perf.sh calibrate')"
+        fi
+    fi
+    wanted drag && drag_scene "${p}drag" "$pr"
+}
+# W4: composite marks on or off (PhxBringup 52's switch; the plugin asks once a second). The report goes to the disk at each
+# change: after a hang while they are on, it still says which pass it was
+marks() {
+    sudo -n sysctl -w debug.phx_surfmark="$1" >/dev/null 2>&1 || say "!! could not set debug.phx_surfmark=$1"
+    MARKS_SET=1; sleep 2
+    say "== composite marks $([ "$1" = 1 ] && echo 'ON: the swap waits for each composite in the kernel' || echo 'off: WindowServer waits for each composite') ($(date '+%T'); so far: marks $(sysctl -n debug.nvaccel_surface_gpu_marks 2>/dev/null), waits $(sysctl -n debug.nvaccel_surface_gpu_waits 2>/dev/null), timeouts $(sysctl -n debug.nvaccel_surface_gpu_timeouts 2>/dev/null))"
+    sync
+}
+if [ "$MODE" = ab ] && ! sysctl -n debug.phx_surfmark >/dev/null 2>&1; then
+    say "STOP: this PhxBringup has no debug.phx_surfmark (52+ needed): copy the stick's EFI-Kexts into EFI/OC/Kexts and reboot"; exit 1
+fi
+case $MODE in quick) AUTO_LEN='~1.5 min';; ab) AUTO_LEN='~8 min';; *) AUTO_LEN='~3 min';; esac   # not inside $(): bash 3.2 ends that at the first )
+say "== automatic part: hands off the mouse and keyboard ($AUTO_LEN)"
+scene_up
+if [ "$MODE" = ab ]; then
+    AB_CYCLES=2
+    marks 0; scenes warm- 0 $AB_CYCLES
+    # a scenario that cannot run is a test that cannot compare: said now, not after 8 minutes (round 85's minimize)
+    if grep -q "the scenario's command failed" "$LOG"; then say "STOP: a scenario's command failed in the warm-up (above): the comparison would not mean anything"; exit 1; fi
+    for r in 1 2; do
+        marks 0; scenes "off$r-" 0 $AB_CYCLES
+        marks 1; scenes "on$r-" 0 $AB_CYCLES
+    done
+    marks 0; scenes prof-off- 1 $AB_CYCLES "missioncontrol launchpad-folder minimize drag"
+    marks 1; scenes prof-on- 1 $AB_CYCLES "missioncontrol launchpad-folder minimize drag"
+    marks 0
 else
-    say "-- launchpad-folder skipped: run 'bash gpu/ws_perf.sh calibrate' once (the folder's place, the permission)"
+    measure idle 8 0 ""
+    scenes "" 1 3
+    # F1c (PhxBringup 51): 10 s of exact mode - every gfx submission waited for and a GPU VM fault pinned to it, with the
+    # VMID / idle tallies and the faulting submission's IBs beside a clean one. WindowServer is slower meanwhile: this is a
+    # diagnostic, its numbers are not a measurement.
+    if sysctl -n debug.phxvm_fault_sync >/dev/null 2>&1 && sudo -n sysctl -w debug.phxvm_fault_sync=12 >/dev/null 2>&1; then
+        if [ -x "$ANIM" ]; then measure f1-exact 10 0 "'$ANIM' 10"; else measure f1-exact 10 0 ""; fi
+        sudo -n sysctl -w debug.phxvm_fault_sync=0 >/dev/null 2>&1
+    fi
+    if [ -x /usr/local/bin/vplay ] && [ "$MODE" != quick ]; then
+        [ -f "$VID/h264_1080_aac.mp4" ] && measure vplay-1080p 10 0 "/usr/local/bin/vplay '$VID/h264_1080_aac.mp4' -autoexit -t 9 -x 1600"
+        [ -f "$VID/hevc_2160.mp4" ] && measure vplay-4k 10 1 "/usr/local/bin/vplay '$VID/hevc_2160.mp4' -autoexit -t 9 -x 1600"
+    else say "   (no /usr/local/bin/vplay: the video scenarios are skipped)"; fi
 fi
-# a Finder window minimized to the Dock and back three times (the genie animation both ways)
-if [ -n "$UI" ] && "$UI" check >/dev/null 2>&1; then
-    measure minimize 12 1 "$(minimize_cmd 3)"
-else
-    say "-- minimize skipped: uiauto cannot post keys (run 'bash gpu/ws_perf.sh calibrate')"
-fi
-# F1c (PhxBringup 51): 10 s of exact mode - every gfx submission waited for and a GPU VM fault pinned to it, with the
-# VMID / idle tallies and the faulting submission's IBs beside a clean one. WindowServer is slower meanwhile: this is a
-# diagnostic, its numbers are not a measurement.
-if sysctl -n debug.phxvm_fault_sync >/dev/null 2>&1 && sudo -n sysctl -w debug.phxvm_fault_sync=12 >/dev/null 2>&1; then
-    if [ -x "$ANIM" ]; then measure f1-exact 10 0 "'$ANIM' 10"; else measure f1-exact 10 0 ""; fi
-    sudo -n sysctl -w debug.phxvm_fault_sync=0 >/dev/null 2>&1
-fi
-if [ -x /usr/local/bin/vplay ] && [ "$MODE" != quick ]; then
-    [ -f "$VID/h264_1080_aac.mp4" ] && measure vplay-1080p 10 0 "/usr/local/bin/vplay '$VID/h264_1080_aac.mp4' -autoexit -t 9 -x 1600"
-    [ -f "$VID/hevc_2160.mp4" ] && measure vplay-4k 10 1 "/usr/local/bin/vplay '$VID/hevc_2160.mp4' -autoexit -t 9 -x 1600"
-else say "   (no /usr/local/bin/vplay: the video scenarios are skipped)"; fi
+scene_down
+say "   Finder windows open after the scene: $(osascript -e 'tell application "Finder" to count windows' 2>/dev/null)"
 
-if [ "$MODE" != auto ] && ! { : > /dev/tty; } 2>/dev/null; then
+if [ "$MODE" = full ] && ! { : > /dev/tty; } 2>/dev/null; then
     say "== your part skipped: no terminal to read Enter from (run it from Terminal: bash gpu/ws_perf.sh)"
-elif [ "$MODE" != auto ]; then
+elif [ "$MODE" = full ]; then
     say "== your part: three phases of 30 s, each started with Enter (a sound at the start and at the end)"
     phase() {   # phase <tag> <instruction>
         echo; echo ">> $2"; printf '   press Enter when ready... ' > /dev/tty; read -r _ < /dev/tty
@@ -214,13 +351,9 @@ elif [ "$MODE" != auto ]; then
         measure "$1" 30 2 ""
         beep Hero; say "   (phase over)"
     }
-    if [ "$MODE" = quick ]; then
-        phase drag-windows "Drag windows around (big ones, fast and slow), then open whatever stutters for you"
-    else
-        phase drag-windows "Drag windows around: big ones, several, fast and slow, across the whole screen"
-        phase launchpad-folders "Launchpad: open and close folders, swipe between pages; Mission Control in and out; switch Spaces"
-        phase free "Whatever feels slow to you: scroll in Safari or Finder, resize windows, minimize them to the Dock..."
-    fi
+    phase drag-windows "Drag windows around: big ones, several, fast and slow, across the whole screen"
+    phase launchpad-folders "Launchpad: open and close folders, swipe between pages; Mission Control in and out; switch Spaces"
+    phase free "Whatever feels slow to you: scroll in Safari or Finder, resize windows, minimize them to the Dock..."
 fi
 say "== the plugin in WindowServer, every 10 s (instrumented NVMTLDriver; none: an earlier plugin)"
 if [ -f "$PLOG" ]; then
@@ -233,6 +366,23 @@ else say "   (no $PLOG)"; fi
 if [ -s "$T/plugin-stats.log" ] && grep -q '| gpu [0-9]' "$T/plugin-stats.log"; then
     say "== the GPU in WindowServer, every 10 s (W3)"
     sed -n 's/^pid [0-9]* NVMTL: stats10 \([0-9:]*\) .*| \(gpu [0-9]* busy.*\)$/   \1 \2/p' "$T/plugin-stats.log" | tee -a "$LOG"
+fi
+# round 83: what the plugin did per frame in each scenario, from its statsnow totals at the scenario's start and end
+if [ -f "$PLOG" ] && [ -s "$T/frames.txt" ]; then
+    say "== the plugin in WindowServer per frame, by scenario (statsnow; none: a plugin before round 83)"
+    SN=$(tail -c +$(( PLOG0 + 1 )) "$PLOG" 2>/dev/null | grep -a "^pid ${WS:-x} NVMTL: statsnow ")
+    while read -r tag fr; do
+        a=$(echo "$SN" | grep -a " statsnow s-$tag " | tail -1); b=$(echo "$SN" | grep -a " statsnow e-$tag " | tail -1)
+        if [ -n "$a" ] && [ -n "$b" ] && [ "${fr:-0}" -gt 0 ]; then
+            awk -v a="$a" -v b="$b" -v fr="$fr" -v tag="$tag" 'BEGIN {
+                n = split(a, x, " "); for (i = 1; i < n; i++) A[x[i]] = x[i + 1]
+                n = split(b, y, " "); for (i = 1; i < n; i++) B[y[i]] = y[i + 1]
+                d = "tex tex_ms dset submits gpu_ms fwm_ms fwo_ms xlate_ms rpipe cwait_ms syncin_kb"; n = split(d, k, " ")
+                for (i = 1; i <= n; i++) D[k[i]] = (B[k[i]] - A[k[i]]) / fr
+                printf "   %-24s %4d frames | per frame: main thread waits %.2f ms, textures %.2f (%.2f ms), descriptor sets %.1f, submits %.2f, GPU %.2f ms, fence waits main %.2f ms other %.2f ms | translator %.1f ms, pipelines %.2f, syncin %.0f KB\n",
+                       tag, fr, D["cwait_ms"], D["tex"], D["tex_ms"], D["dset"], D["submits"], D["gpu_ms"], D["fwm_ms"], D["fwo_ms"], D["xlate_ms"], D["rpipe"], D["syncin_kb"] }' | tee -a "$LOG"
+        else say "   $(printf '%-24s' "$tag") no statsnow lines"; fi
+    done < "$T/frames.txt"
 fi
 say "== read-only host imports so far (PhxBringup 45+): $(sysctl -n debug.phxhost_ro_imports 2>/dev/null || echo '?')"
 say "== GC hub protection faults (PhxBringup 48+, status 0 = none since boot): $(sysctl -n debug.phxvm_fault 2>/dev/null || echo '? (PhxBringup before 48)')"
@@ -257,6 +407,11 @@ say "== WindowServer frame completion: $(grep -a "^pid ${WS:-x} NVMTL: WindowSer
 # W2b: the plugin's own caches in WindowServer - what its start loaded, and what is on disk now
 say "== WindowServer's pipeline and lowering caches (W2b)"
 grep -a "^pid ${WS:-x} NVMTL: \(pcache\|lowering cache\):" "$PLOG" 2>/dev/null | sed 's/^pid [0-9]* NVMTL: /   /' | tail -6 | tee -a "$LOG"
+# rounds 81-82: the plugin's texture recycle (off unless NVMTL_TEX_RECYCLE=1 since 82) and sampler cache in WindowServer,
+# their latest counts
+for w in "texture recycle" "sampler cache"; do
+    grep -a "^pid ${WS:-x} NVMTL: $w:" "$PLOG" 2>/dev/null | tail -1 | sed 's/^pid [0-9]* NVMTL: /   /' | tee -a "$LOG"
+done
 PCF=$(grep -a "^pid ${WS:-x} NVMTL: pcache: ON - " "$PLOG" 2>/dev/null | tail -1 | sed -n 's/.*pcache: ON - \(.*\), [0-9]* KB loaded.*/\1/p')
 [ -n "$PCF" ] && say "   the file now: $(sudo stat -f '%z bytes, written %Sm' "$PCF" 2>/dev/null || echo 'not written yet')"
 say "== summary (fps, WindowServer CPU %, display pipe ms per frame, gaps 1/2/3/4+)"
