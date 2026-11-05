@@ -19,6 +19,7 @@ TESTS = $(TEST_BIN_DIR)/test_rdna3_discovery_uma \
         $(TEST_BIN_DIR)/test_nvmtl_surfmark \
         $(TEST_BIN_DIR)/test_nvmtl_surfmark45 \
         $(TEST_BIN_DIR)/test_names \
+        $(TEST_BIN_DIR)/test_mac_bash \
         $(TEST_BIN_DIR)/fwplan
 
 .PHONY: all test clean kext fixtures bench
@@ -48,6 +49,8 @@ $(TEST_BIN_DIR)/test_vcn: tests/test_vcn.c src/amd/vcn_v4_0_5.h src/amd/vcn_regs
 	$(CC) -std=c11 -Wall -Wextra -Werror -Isrc/amd -Isrc/phxbringup tests/test_vcn.c -o $@
 
 $(TEST_BIN_DIR)/test_names: tests/test_names.sh | $(TEST_BIN_DIR)
+	cp $< $@ && chmod +x $@
+$(TEST_BIN_DIR)/test_mac_bash: tests/test_mac_bash.sh | $(TEST_BIN_DIR)
 	cp $< $@ && chmod +x $@
 
 # the composite marks over PhxBringup, against the bench's model of the kext (test_nvmtl_surfmark45: a build without the selector)
