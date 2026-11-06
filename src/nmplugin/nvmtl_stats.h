@@ -14,6 +14,8 @@
 // descriptor sets, submissions, GPU and fence-wait time; round 84: the wait in commitAndWaitUntilSubmitted), written at the next submission after NVS_REQ_PATH changes
 // (ws_perf writes a new tag there at each scenario's start and end), so they line up with its scenarios, not with
 // the 10 s lines. The file is only read, every 200 ms at most: WindowServer cannot remove another user's file in /tmp.
+// Round 90: " all" after the tag makes each new descriptor set write every binding again, the way before the mask fix, so that
+// ws_perf can compare the two within one boot (nvmtl_snapshot_set_c; a superset of what a draw needs, safe to switch at any time).
 // Part of the single translation unit NVMTLDevice.m builds (included after nvlog).
 #include <mach/mach_vm.h>
 #include <stdatomic.h>
@@ -41,6 +43,7 @@ static _Atomic uint64_t g_nvs[NVS_N];
 static inline void nvs_add(int k, uint64_t v) { atomic_fetch_add_explicit(&g_nvs[k], v, memory_order_relaxed); }
 static inline uint64_t nvs_now(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
 static _Atomic unsigned long g_surface_keep_n;   // entries in the keep table (nvmtl_surface_keep.h)
+static _Atomic int g_nvs_all_bindings;
 static _Atomic uint64_t g_nvs_gpu_max, g_nvs_gq_max;   // the largest since the last line (read and reset by the tick)
 static inline void nvs_max(_Atomic uint64_t *m, uint64_t v) {
     uint64_t o = atomic_load_explicit(m, memory_order_relaxed);
@@ -94,6 +97,7 @@ static void nvmtl_stats_request(uint64_t now) {
     char tag[40] = { 0 };
     FILE *f = fopen(NVS_REQ_PATH, "r");
     if (f) { if (!fgets(tag, sizeof tag, f)) tag[0] = 0; fclose(f); }
+    atomic_store_explicit(&g_nvs_all_bindings, strstr(tag, " all") != NULL, memory_order_relaxed);
     tag[strcspn(tag, " \t\r\n")] = 0;
     if (tag[0] && strcmp(tag, said)) {
         memcpy(said, tag, sizeof said);

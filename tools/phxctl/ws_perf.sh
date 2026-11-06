@@ -15,6 +15,7 @@
 #      bash gpu/ws_perf.sh auto   only the automatic part
 #      bash gpu/ws_perf.sh quick  ~2 min: no wait after boot, nothing by hand: idle / fpsanim / Mission Control / Launchpad /
 #                                 a Launchpad folder / minimizing a window / dragging a window (uiauto, a fixed path)
+#      bash gpu/ws_perf.sh ab masks   the same comparison for round 90's descriptor masks, the composite marks left as they are
 #      bash gpu/ws_perf.sh ab     ~8 min, nothing by hand, W4's comparison within one boot (PhxBringup 52+): a pass to warm
 #                                 the shaders up, then composite marks off / on / off / on, then a pass of each with
 #                                 profiles (the profiler slows WindowServer down, so the others run without it). Tags
@@ -40,11 +41,14 @@ say() { echo "$*" | tee -a "$LOG"; }
 # round 83: the plugin's running totals at each scenario's start and end (statsnow lines in its log): a new tag in this
 # file makes WindowServer's plugin write one at its next submission
 SREQ=${WS_STATS_REQ:-/tmp/nvmtl-stats-request}
-stats_req() { echo "$1" > "$SREQ" 2>/dev/null; chmod 644 "$SREQ" 2>/dev/null; }
+# " all" after a tag (round 90): the plugin's new descriptor sets write every binding, the way before the mask fix
+SALL=""
+stats_req() { echo "$1$SALL" > "$SREQ" 2>/dev/null; chmod 644 "$SREQ" 2>/dev/null; }
 finish() {
     local line d=""
     set +u   # nothing here may end the script before the logs are saved
     [ -n "$MARKS_SET" ] && sudo -n sysctl -w debug.phx_surfmark="${MARKS_BOOT:-0}" >/dev/null 2>&1   # as this boot had them
+    SALL=""; stats_req end
     [ -n "$SCENE_IDS$SCENE_HID" ] && scene_down
     line=$(bash "$LOGS" wsperf "$LOG" "$T"/*.log "$T"/*.bin "$T"/*.jpg | tail -1)
     echo "$line" | tee -a "$LOG"
@@ -309,6 +313,15 @@ shots() {
     open -a 'Mission Control'; sleep 0.25; screencapture -x -t jpg "$T/shot-$tag-mc.jpg" 2>/dev/null; sleep 1.5; open -a 'Mission Control'; sleep 1.5
     for i in "$T/shot-$tag"-*.jpg; do [ -f "$i" ] && sips -Z 1600 "$i" >/dev/null 2>&1; done
 }
+# What the comparison switches: composite marks (W4), or with `ab masks` the plugin's descriptor masks (round 90: 0 writes every
+# binding as before, 1 the mask). The plugin looks at the request file every 200 ms.
+ab_set() {
+    if [ "${AB_WHAT:-marks}" = masks ]; then
+        if [ "$1" = 1 ]; then SALL=""; else SALL=" all"; fi
+        stats_req "ab-$1-$(date +%s)"; sleep 1
+        say "== descriptor masks $([ "$1" = 1 ] && echo 'ON: a new set writes what the shader reads' || echo 'off: a new set writes every binding') ($(date '+%T'))"; sync
+    else marks "$1"; fi
+}
 # W4: composite marks on or off (PhxBringup 52's switch; the plugin asks once a second). The report goes to the disk at each
 # change: after a hang while they are on, it still says which pass it was
 marks() {
@@ -324,20 +337,20 @@ case $MODE in quick) AUTO_LEN='~1.5 min';; ab) AUTO_LEN='~8 min';; *) AUTO_LEN='
 say "== automatic part: hands off the mouse and keyboard ($AUTO_LEN)"
 scene_up
 if [ "$MODE" = ab ]; then
-    AB_CYCLES=2
-    MARKS_BOOT=$(sysctl -n debug.phx_surfmark 2>/dev/null); say "== composite marks at the start of this test: ${MARKS_BOOT:-?}"
-    marks 0; scenes warm- 0 $AB_CYCLES
+    AB_CYCLES=2; AB_WHAT=${2:-marks}
+    MARKS_BOOT=$(sysctl -n debug.phx_surfmark 2>/dev/null); say "== composite marks at the start of this test: ${MARKS_BOOT:-?}; comparing: $AB_WHAT"
+    ab_set 0; scenes warm- 0 $AB_CYCLES
     # a scenario that cannot run is a test that cannot compare: said now, not after 8 minutes (round 85's minimize)
     if grep -q "the scenario's command failed" "$LOG"; then say "STOP: a scenario's command failed in the warm-up (above): the comparison would not mean anything"; exit 1; fi
     for r in 1 2; do
-        marks 0; scenes "off$r-" 0 $AB_CYCLES
-        marks 1; scenes "on$r-" 0 $AB_CYCLES
+        ab_set 0; scenes "off$r-" 0 $AB_CYCLES
+        ab_set 1; scenes "on$r-" 0 $AB_CYCLES
     done
-    marks 0; scenes prof-off- 1 $AB_CYCLES "missioncontrol launchpad-folder minimize drag"
-    marks 1; scenes prof-on- 1 $AB_CYCLES "missioncontrol launchpad-folder minimize drag"
+    ab_set 0; scenes prof-off- 1 $AB_CYCLES "missioncontrol launchpad-folder minimize drag"
+    ab_set 1; scenes prof-on- 1 $AB_CYCLES "missioncontrol launchpad-folder minimize drag"
     scene_reset; shots on
-    marks 0; scene_reset; shots off
-    marks "${MARKS_BOOT:-0}"
+    ab_set 0; scene_reset; shots off
+    if [ "$AB_WHAT" = masks ]; then ab_set 1; else marks "${MARKS_BOOT:-0}"; fi
 else
     measure idle 8 0 ""
     scenes "" 1 3
@@ -392,10 +405,14 @@ if [ -f "$PLOG" ] && [ -s "$T/frames.txt" ]; then
             awk -v a="$a" -v b="$b" -v fr="$fr" -v tag="$tag" 'BEGIN {
                 n = split(a, x, " "); for (i = 1; i < n; i++) A[x[i]] = x[i + 1]
                 n = split(b, y, " "); for (i = 1; i < n; i++) B[y[i]] = y[i + 1]
-                d = "tex tex_ms dset submits gpu_ms fwm_ms fwo_ms xlate_ms rpipe cwait_ms syncin_kb"; n = split(d, k, " ")
+                d = "tex tex_ms dset submits gpu_ms fwm_ms fwo_ms xlate_ms rpipe cwait_ms syncin_kb dbind dbind_ms dssame dstable dsfirst dswider dstex dsbuf dspage dsnewv dswr dscp dscb dscbp dsany"; n = split(d, k, " ")
                 for (i = 1; i <= n; i++) D[k[i]] = (B[k[i]] - A[k[i]]) / fr
                 printf "   %-24s %4d frames | per frame: main thread waits %.2f ms, textures %.2f (%.2f ms), descriptor sets %.1f, submits %.2f, GPU %.2f ms, fence waits main %.2f ms other %.2f ms | translator %.1f ms, pipelines %.2f, syncin %.0f KB\n",
-                       tag, fr, D["cwait_ms"], D["tex"], D["tex_ms"], D["dset"], D["submits"], D["gpu_ms"], D["fwm_ms"], D["fwo_ms"], D["xlate_ms"], D["rpipe"], D["syncin_kb"] }' | tee -a "$LOG"
+                       tag, fr, D["cwait_ms"], D["tex"], D["tex_ms"], D["dset"], D["submits"], D["gpu_ms"], D["fwm_ms"], D["fwo_ms"], D["xlate_ms"], D["rpipe"], D["syncin_kb"]
+                # round 89, W6: the binds of a draw and their time, sets taken again, why new ones were made, what they write, what
+                # a cache keyed without buffer offsets would have found (nvmtl_dset_probe.h)
+                if (D["dbind"] > 0) printf "   %-24s binds %.1f (%.2f ms) | sets taken again %.1f (table moved %.1f) | new %.1f, vertex %.1f: first %.1f, more bindings %.1f, texture/sampler %.1f, buffer binding %.1f, table page %.1f | writes %.1f copies %.1f | would be found: this command buffer, same page %.1f, any page %.1f; any command buffer %.1f\n",
+                       "", D["dbind"], D["dbind_ms"], D["dssame"] + D["dstable"], D["dstable"], D["dset"], D["dsnewv"], D["dsfirst"], D["dswider"], D["dstex"], D["dsbuf"], D["dspage"], D["dswr"], D["dscp"], D["dscbp"], D["dscb"], D["dsany"] }' | tee -a "$LOG"
         else say "   $(printf '%-24s' "$tag") no statsnow lines"; fi
     done < "$T/frames.txt"
 fi

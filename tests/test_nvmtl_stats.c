@@ -81,6 +81,8 @@ int main(void) {
     g_clock += 300000000; nvmtl_stats_tick(); assert(count("statsnow") == 1);              /* same tag: once */
     req("e1"); g_clock += 300000000; nvmtl_stats_tick();
     assert(count("statsnow e1 ") == 1 && strstr(g_log, " tex 3 tex_ms 1.5 dset 40 ") && strstr(g_log, "fwm 2 fwm_ms 4.0"));
+    req("x1 all\n"); g_clock += 300000000; nvmtl_stats_tick(); assert(g_nvs_all_bindings == 1 && count("statsnow x1 submits") == 1);
+    req("x1\n"); g_clock += 300000000; nvmtl_stats_tick(); assert(g_nvs_all_bindings == 0 && count("statsnow x1 submits") == 1);   /* same tag: the switch alone */
     unlink(NVS_REQ_PATH);
     /* another process without NVMTL_STATS: counts, writes nothing */
     g_log[0] = 0; g_prog = "Finder"; g_nvs_on = -1; unsetenv("NVMTL_STATS");

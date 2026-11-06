@@ -17,6 +17,7 @@ TESTS = $(TEST_BIN_DIR)/test_rdna3_discovery_uma \
         $(TEST_BIN_DIR)/test_kiq_pm4 \
         $(TEST_BIN_DIR)/test_nvmtl_texpark \
         $(TEST_BIN_DIR)/test_nvmtl_dset_probe \
+        $(TEST_BIN_DIR)/test_nvmtl_spirv_mask \
         $(TEST_BIN_DIR)/test_nvmtl_surfmark \
         $(TEST_BIN_DIR)/test_nvmtl_surfmark45 \
         $(TEST_BIN_DIR)/test_names \
@@ -71,6 +72,9 @@ $(TEST_BIN_DIR)/test_f1_scan: tests/test_f1_scan.c src/phxbringup/f1_scan.h | $(
 
 $(TEST_BIN_DIR)/test_kiq_pm4: tests/test_kiq_pm4.c tools/phxctl/kiq_pm4.h | $(TEST_BIN_DIR)
 	$(CC) -std=c11 -Wall -Wextra -Werror tests/test_kiq_pm4.c -o $@
+
+$(TEST_BIN_DIR)/test_nvmtl_spirv_mask: tests/test_nvmtl_spirv_mask.c src/nmplugin/nvmtl_spirv_mask.h | $(TEST_BIN_DIR)
+	$(CC) -std=gnu11 -Wall -Wextra -Werror -Wno-unused-function tests/test_nvmtl_spirv_mask.c -o $@
 
 $(TEST_BIN_DIR)/test_nvmtl_dset_probe: tests/test_nvmtl_dset_probe.c src/nmplugin/nvmtl_dset_probe.h | $(TEST_BIN_DIR)
 	$(CC) -std=gnu11 -Wall -Wextra -Werror -Wno-unused-function tests/test_nvmtl_dset_probe.c -lpthread -o $@
