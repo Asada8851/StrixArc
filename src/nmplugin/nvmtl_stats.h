@@ -31,6 +31,10 @@ enum {
     NVS_GPU, NVS_GPU_NS, NVS_GPU8, NVS_GPU8_X, NVS_GQ, NVS_GQ_NS, NVS_GSEEN, NVS_GSEEN_NS,
     NVS_FWM, NVS_FWM_NS, NVS_FWO, NVS_FWO_NS,
     NVS_TEXNEW, NVS_TEXNEW_NS, NVS_DSET, NVS_DSET_X, NVS_CWAIT, NVS_CWAIT_NS,
+    // round 89, W6's measure: the draw binds (with their time), sets taken again, why a new one was made, what the new ones
+    // write, and how many a cache keyed without buffer offsets would have found (nvmtl_dset_probe.h)
+    NVS_DBIND, NVS_DBIND_NS, NVS_DS_SAME, NVS_DS_TABLE, NVS_DS_FIRST, NVS_DS_WIDER, NVS_DS_TEX, NVS_DS_BUF, NVS_DS_PAGE, NVS_DS_NEWV,
+    NVS_DS_WRITES, NVS_DS_COPIES, NVS_DS_CB, NVS_DS_CB_PAGE, NVS_DS_ANY, NVS_DS_X,
     NVS_N
 };
 static _Atomic uint64_t g_nvs[NVS_N];
@@ -96,11 +100,14 @@ static void nvmtl_stats_request(uint64_t now) {
 #define V(k) (unsigned long long)atomic_load(&g_nvs[k])
         nvs_emit("statsnow %s submits %llu gpu %llu gpu_ms %.1f fwm %llu fwm_ms %.1f fwo %llu fwo_ms %.1f tex %llu tex_ms %.1f "
                  "dset %llu stex %llu stex_ms %.1f rpipe %llu rpipe_ms %.1f xlate %llu xlate_ms %.1f lowmiss %llu syncin_kb %llu "
-                 "cwait %llu cwait_ms %.1f",
+                 "cwait %llu cwait_ms %.1f dbind %llu dbind_ms %.1f dssame %llu dstable %llu dsfirst %llu dswider %llu dstex %llu "
+                 "dsbuf %llu dspage %llu dsnewv %llu dswr %llu dscp %llu dscb %llu dscbp %llu dsany %llu",
                  tag, V(NVS_SUBMIT), V(NVS_GPU), nvs_ms(V(NVS_GPU_NS)), V(NVS_FWM), nvs_ms(V(NVS_FWM_NS)), V(NVS_FWO),
                  nvs_ms(V(NVS_FWO_NS)), V(NVS_TEXNEW), nvs_ms(V(NVS_TEXNEW_NS)), V(NVS_DSET), V(NVS_STEX),
                  nvs_ms(V(NVS_STEX_NS)), V(NVS_RPIPE), nvs_ms(V(NVS_RPIPE_NS)), V(NVS_XLIB), nvs_ms(V(NVS_XLIB_NS)),
-                 V(NVS_LOW_MISS), V(NVS_SYNCIN_B) >> 10, V(NVS_CWAIT), nvs_ms(V(NVS_CWAIT_NS)));
+                 V(NVS_LOW_MISS), V(NVS_SYNCIN_B) >> 10, V(NVS_CWAIT), nvs_ms(V(NVS_CWAIT_NS)),
+                 V(NVS_DBIND), nvs_ms(V(NVS_DBIND_NS)), V(NVS_DS_SAME), V(NVS_DS_TABLE), V(NVS_DS_FIRST), V(NVS_DS_WIDER), V(NVS_DS_TEX),
+                 V(NVS_DS_BUF), V(NVS_DS_PAGE), V(NVS_DS_NEWV), V(NVS_DS_WRITES), V(NVS_DS_COPIES), V(NVS_DS_CB), V(NVS_DS_CB_PAGE), V(NVS_DS_ANY));
 #undef V
     }
     pthread_mutex_unlock(&rl);

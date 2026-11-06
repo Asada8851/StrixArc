@@ -2132,7 +2132,7 @@ typedef struct { nvmtl_slot s[2][NVMTL_NBIND];
                  uint64_t chg[2][4]; uint64_t texgen[2]; const void *emb_fn[2]; uint64_t emb_gen[2]; uint32_t emb_n[2];
                  uint64_t emb_key[2][NVMTL_EMB_KEYMAX];
                  uint32_t lastdyn[2]; void *lasttab[2];
-                 uint64_t lasttb[2][4]; } nvmtl_bindtable;   /* the texel-buffer mask the last set was written with */
+                 uint64_t lasttb[2][4]; uint64_t probe_gen; } nvmtl_bindtable;   /* the texel-buffer mask the last set was written with */
 
 static VkDescriptorSetLayout g_setLayout;
 #define NVMTL_MAX_POOLS 64
@@ -2989,8 +2989,38 @@ static VkDescriptorSet nvmtl_snapshot_set_md(nvk_cmdbuf *c, uint32_t which, uint
         w[nw++] = (VkWriteDescriptorSet){ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, set, NVMTL_BINDING_NUMBER(i), 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &ii[i], NULL, NULL };
     }
     nvmtl_enc78_count(E78C_WRITES, nw);
+    nvs_add(NVS_DS_WRITES, nw); nvs_add(NVS_DS_COPIES, ncp);
     pvkUpdateDescriptorSets(g_dev, nw, w, ncp, cp);
     return set;
+}
+// Round 89 (W6's measure): why this draw needs a new set, and would a cache keyed without buffer offsets have had it? Only counts.
+// The key is what such a set holds: the textures and samplers the pipeline reads, its buffer bindings' handles, not their offsets.
+#include "nvmtl_dset_probe.h"
+static void nvmtl_dset_why(nvk_cmdbuf *c, nvmtl_bindtable *t, uint32_t which, const uint64_t *pm, const uint64_t *tb, uint32_t hi,
+                           int sametb, int live, int was)
+{
+    if (!nvmtl_stats_on()) return;
+    const int texchg = (t->chg[which][0] >> 32) || t->chg[which][1] || t->chg[which][2] || t->chg[which][3];
+    nvs_add(!sametb || (!live && !was) ? NVS_DS_FIRST : live ? NVS_DS_WIDER : texchg ? NVS_DS_TEX
+            : (pm[0] & 0xffffffffull) ? NVS_DS_BUF : NVS_DS_PAGE, 1);
+    if (which == 0) nvs_add(NVS_DS_NEWV, 1);
+    if (!c->nsets || !t->probe_gen) { static _Atomic uint64_t gens; t->probe_gen = atomic_fetch_add(&gens, 1) + 1; }
+    uint64_t h = nvdp_mix(0xcbf29ce484222325ull, which);
+    h = nvdp_mix(h, hi);
+    for (int k = 0; k < 4; k++) {
+        h = nvdp_mix(h, tb[k]);
+        for (uint64_t bits = pm[k]; bits; bits &= bits - 1) {
+            const uint32_t i = (uint32_t)k * 64 + (uint32_t)__builtin_ctzll(bits);
+            if (i >= NVMTL_NBIND || i == NVMTL_ADDRESS_BINDING) continue;
+            h = nvdp_mix(nvdp_mix(h, i), (uint64_t)(uintptr_t)t->s[which][i].h);
+        }
+    }
+    for (uint32_t j = 0; j < hi && j < NVMTL_NSTEX; j++) h = nvdp_mix(h, (uint64_t)(uintptr_t)t->s[which][NVMTL_STEX_BASE + j].h);
+    const nvmtl_address_page *page = (const nvmtl_address_page *)c->address_pages;
+    const unsigned seen = nvdp_look(h, t->probe_gen, page ? (const void *)page->buffer.buf : NULL);
+    if (seen & NVDP_SEEN_CB) nvs_add(NVS_DS_CB, 1);
+    if (seen & NVDP_SEEN_CB_PAGE) nvs_add(NVS_DS_CB_PAGE, 1);
+    if (seen & NVDP_SEEN_ANY) nvs_add(NVS_DS_ANY, 1);
 }
 static VkDescriptorSet nvmtl_snapshot_set_c(nvk_cmdbuf *c, uint32_t which, const nvk_pipeline *p)
 {
@@ -3013,6 +3043,7 @@ static VkDescriptorSet nvmtl_snapshot_set_c(nvk_cmdbuf *c, uint32_t which, const
         for (int k = 0; k < 4; k++) if (pm[k] & ~t->lastw[which][k]) covered = 0;
         if (covered) {
             c->dyn_out[which] = t->lastdyn[which]; c->tab_out[which] = t->lasttab[which];
+            nvs_add(NVS_DS_SAME, 1);
             nvmtl_enc78_count(E78C_SETREUSE, 1); return t->last[which];
         }
     }
@@ -3034,10 +3065,12 @@ static VkDescriptorSet nvmtl_snapshot_set_c(nvk_cmdbuf *c, uint32_t which, const
             if (table) t->lastdyn[which] = (uint32_t)ai.offset;
             t->dirty[which] = 0; memset(t->chg[which], 0, sizeof t->chg[which]);
             c->dyn_out[which] = t->lastdyn[which]; c->tab_out[which] = t->lasttab[which];
+            nvs_add(NVS_DS_TABLE, 1);
             nvmtl_enc78_count(E78C_SETREUSE, 1);
             return t->last[which];
         }
     }
+    nvmtl_dset_why(c, t, which, pm, tb, hi, sametb, live, was);
     uint64_t m[4];
     for (int k = 0; k < 4; k++) m[k] = pm[k] | (live ? t->lastw[which][k] : 0);
     if (live && t->last_hi[which] > hi) hi = t->last_hi[which];
@@ -3304,7 +3337,9 @@ static void nvmtl_bind_graphics_sets(nvk_cmdbuf *c, VkPipelineLayout layout, uin
 
 void nvmtl_vk_cmd_bind_set(nvk_cmdbuf *c, nvk_pipeline *p)
 {
+    const uint64_t dbind0 = nvs_now();
     VkDescriptorSet s[3] = { nvmtl_snapshot_set_c(c, 0, p), nvmtl_snapshot_set_c(c, 1, p), g_heapSet };
+    nvs_add(NVS_DBIND, 1); nvs_add(NVS_DBIND_NS, nvs_now() - dbind0);
     if (!s[0] || !s[1]) { c->nobind = 1; return; }
     c->nobind = 0;
     if (g_sample_locations && c->sample_pattern.count)
