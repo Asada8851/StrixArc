@@ -45,6 +45,8 @@ EOF
     printf '#!/bin/bash\nexit 0\n' > codesign; cp codesign chown; cp codesign xattr
     # sleep: at once; "sleep 15" (the hang watcher's loop) ends the watcher
     printf '#!/bin/bash\n[ "$1" = 15 ] && exit 1; [ "$1" = 600 ] && exit 1; exit 0\n' > sleep
+    # phxboot under the Mac's bash when there is one (tools/bench/ws_perf_bench.sh)
+    [ -x "$HOME/opt/nullarc-cross/bash-3.2/bin/bash" ] && ln -sf "$HOME/opt/nullarc-cross/bash-3.2/bin/bash" bash
     printf '#!/bin/bash\necho 0\n' > id
     chmod +x ./*
     # full.sh: the step's environment logged; with SR=1 mesboot's SET_RESOURCES line among the step's output
@@ -138,6 +140,17 @@ setup
 boot
 check "not set, no line, no pending" "! grep -q 'phx_surfmark' $B/actions.log && ! grep -q 'composite marks' $B/G/phxboot.log && [ ! -e $B/G/surfmark.pending ]"
 check "the shutdown trap clears surfmark.pending, a WindowServer hang removes the switch" "grep -q 'watch.progress \$G/surfmark.pending' $B/phxboot.sh && grep -q 'they were on through this hang' $B/phxboot.sh"
+
+echo "## M5. an ordinary reboot while phxboot sits in its 15 s hang watch: the trap runs at once, nothing reads as a freeze at the next boot"
+setup; touch "$B/G/phxboot-surfmark" "$B/G/phxboot-vcn"
+printf '#!/bin/bash\n[ "$1" = 15 ] && exec /usr/bin/sleep 30\n[ "$1" = 600 ] && exec /usr/bin/sleep 300\nexit 0\n' > "$B/fake/sleep"
+PATH=$B/fake:$PATH bash "$B/phxboot.sh" & pb=$!
+for i in $(seq 1 100); do grep -q '^done' "$B/G/phxboot.log" 2>/dev/null && break; /usr/bin/sleep 0.1; done
+/usr/bin/sleep 0.5; [ -e "$B/G/surfmark.pending" ] && was=1 || was=0; t0=$(date +%s%N); kill -TERM $pb; wait $pb 2>/dev/null; ms=$(( ($(date +%s%N) - t0) / 1000000 ))
+check "marks pending before the TERM, gone within a second of it (${ms} ms), its line logged" "[ $was = 1 ] && [ $ms -lt 1000 ] && [ ! -e $B/G/surfmark.pending ] && grep -q 'shutdown: marks cleared' $B/G/phxboot.log"
+printf '#!/bin/bash\n[ "$1" = 15 ] && exit 1; [ "$1" = 600 ] && exit 1; exit 0\n' > "$B/fake/sleep"
+boot
+check "the next boot sees no freeze: the switch stays, VCN stays" "! grep -q 'froze within 10 min' $B/G/phxboot.log && ! grep -q 'hung within 20 s' $B/G/phxboot.log && [ -e $B/G/phxboot-surfmark ] && [ -e $B/G/phxboot-vcn ]"
 
 echo "## 6b. an orderly shutdown (SIGTERM) during the watch on the new RADV: on trial again at the next boot"
 setup; printf 'new\n%s\n' "$B/old.dylib" > "$B/G/radv.pending"

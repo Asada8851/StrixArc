@@ -279,7 +279,9 @@ echo "done $(date '+%T')"
 watch_hangs() {
     local base n now first=0
     base=$(ls $DR | grep -c '^WindowServer-.*\.ips$')
-    while sleep 15; do
+    # in the background and waited for: bash runs the TERM trap only when the command it is in ends, and a foreground sleep outlived
+    # the shutdown, so that an ordinary reboot read as a freeze (round 89: marks at boot and VCN at boot turned off for nothing)
+    while { sleep 15 & wait $!; }; do
         n=$(ls $DR | grep -c '^WindowServer-.*\.ips$'); [ $n -gt $base ] || continue
         now=$(date +%s); [ $first = 0 ] && first=$now
         if [ $((n - base)) -ge 2 ]; then
