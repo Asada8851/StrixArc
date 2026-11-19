@@ -99,10 +99,12 @@ hardware failures reproduced in this pass; no production fixes were attempted.
 
 ## Next single smallest step toward G2
 
-Build a minimal host-only SPIR-V→NIR probe against the now-built Mesa archives, using the exact
-RADV compute options/address formats and rejecting a raw `aco_compile_shader` call without
-`radv_declare_shader_args`/`radv_postprocess_nir`. Then add one explicitly versioned compiler
-artifact schema before attempting gfx1150 ACO codegen. Never bypass the ABI gate.
+The generic Mesa SPIR-V→NIR frontend preflight now passes on all five authored inputs. See
+[NIR_PROBE](NIR_PROBE.md) for the reproducer and scope. The restricted RADV-format import
+also produced validated explicit I/O for `vector_add`. The logical resource comparison and
+source-level RADV argument audit are in [RESOURCE_ABI](RESOURCE_ABI.md). Next: run the pinned
+RADV shader-info and shader-argument passes to measure direct and forced-indirect user SGPR
+layouts. Do not send either frontend probe's NIR directly to `aco_compile_shader`.
 
 G0 audit remains preliminary, not a 25–55 hour completed review. No trustworthy complete session
 labor timer was captured; do not fabricate actual engineer-hours or revise the original G0–G8

@@ -19,6 +19,8 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "gfx1150"
 MAX_INPUT = 64 * 1024 * 1024
+FIXTURE_MANIFEST = ROOT / "fixtures/manifest.json"
+ROUTE_A_SCHEMA = 2
 
 
 def digest(path):
@@ -28,7 +30,10 @@ def digest(path):
 def write_json(path, value):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n")
+    with tempfile.TemporaryDirectory(dir=path.parent) as temp:
+        pending = Path(temp) / path.name
+        pending.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n")
+        pending.replace(path)
 
 
 def normalize_output(value, scratch):
@@ -40,7 +45,7 @@ def normalize_output(value, scratch):
     return value
 
 
-def command(argv, timeout=20, memory_limit=False):
+def command(argv, timeout=20, memory_limit=False, cwd=None):
     """Bounded child process group; build/translation output is not a result oracle."""
     env = dict(os.environ)
     env["TMPDIR"] = str(ROOT / "build" / "tmp")
@@ -53,7 +58,7 @@ def command(argv, timeout=20, memory_limit=False):
         try:
             proc = subprocess.Popen([str(x) for x in argv], stdout=output,
                                     stderr=subprocess.STDOUT, env=env, start_new_session=True,
-                                    preexec_fn=limit if memory_limit else None)
+                                    preexec_fn=limit if memory_limit else None, cwd=cwd)
         except (OSError, subprocess.SubprocessError) as exc:
             return {"exit": None, "error": str(exc)}
         try:
@@ -63,11 +68,15 @@ def command(argv, timeout=20, memory_limit=False):
             proc.wait()
             return {"exit": None, "error": "timeout"}
         output.seek(0)
-        return {"exit": proc.returncode, "output": output.read(65536).decode("utf-8", "replace")}
+        data = output.read(65537)
+        result = {"exit": proc.returncode, "output": data[:65536].decode("utf-8", "replace")}
+        if len(data) > 65536:
+            result["truncated"] = True
+        return result
 
 
 def fixtures():
-    data = json.loads((ROOT / "fixtures/manifest.json").read_text())
+    data = json.loads(FIXTURE_MANIFEST.read_text())
     if data.get("schema") != 1:
         raise ValueError("unsupported fixture schema")
     names = set()
@@ -171,7 +180,8 @@ def run_lab(generated, output, translator, profile, validator):
     provenance = json.loads(provenance_file.read_text()) if provenance_file.is_file() else {}
     records = {r["name"]: r for r in provenance.get("fixtures", [])}
     output.mkdir(parents=True, exist_ok=True)
-    report = {"schema": 1, "target": TARGET, "fixtures": [], "gfx1150_codegen": "not_implemented", "hardware_execution": "not_attempted"}
+    report = {"schema": ROUTE_A_SCHEMA, "fixture_manifest_sha256": digest(FIXTURE_MANIFEST),
+              "target": TARGET, "fixtures": [], "gfx1150_codegen": "not_implemented", "hardware_execution": "not_attempted"}
     metrics = []
     for row in rows:
         item = {"name": row["name"], "source_sha256": digest(ROOT / "fixtures" / row["source"]),
@@ -233,7 +243,9 @@ def run_lab(generated, output, translator, profile, validator):
                 item.update(status="skipped", spirv_validation="skipped", reason="spirv-val unavailable; translation is not validated")
             # Preserve exact upstream metadata (including paths) separately from canonical report.
             shutil.copyfile(spv, output / (row["name"] + ".spv"))
-            write_json(output / (row["name"] + ".metadata.json"), meta)
+            published_meta = output / (row["name"] + ".metadata.json")
+            write_json(published_meta, meta)
+            item["metadata_sha256"] = digest(published_meta)
         metrics.append({"name": row["name"], "elapsed_seconds": round(time.monotonic() - started, 6)})
     write_json(output / "metrics.json", metrics)
     report["status"] = "failed" if any(r["status"] == "failed" for r in report["fixtures"]) else (
