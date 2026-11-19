@@ -7,13 +7,11 @@ import json
 from pathlib import Path
 import sys
 
-from offline import FIXTURE_MANIFEST, ROOT, digest, write_json
+from compiler_fixtures import LDS_BYTES, LAYOUTS as FIXTURES, group_for, suite_for
+from offline import FIXTURE_SUITES, ROOT, digest, write_json
 from probe_radv_import import check_matched_postprocess, check_reference_registers
 
 KIND = "strixarc.offline-compute-compiler"
-FIXTURES = {"vector_add": (("SSBO", "read"), ("SSBO", "read"), ("SSBO", "write"), ("UBO", "read")),
-            "buffer_fill": (("SSBO", "write"), ("UBO", "read"), ("UBO", "read")),
-            "threadgroup_exchange": (("SSBO", "read"), ("SSBO", "write"))}
 MANIFEST = "artifact.json"
 CHAIN_KEYS = ("mesa_revision", "nir_report_sha256", "specialized_spirv_sha256")
 
@@ -61,11 +59,11 @@ def validate(manifest, code, listing, register_types):
     require(all(isinstance(v, str) and len(v) == (40 if k == "mesa_revision" else 64) and
                 all(ch in "0123456789abcdef" for ch in v) for k, v in source.items()), "invalid provenance hash")
     count = len(FIXTURES[fixture])
-    require(a == dict(entry_point="main", wave_size=32, workgroup_size=[32, 1, 1], user_sgprs=count + 1,
+    require(a == dict(entry_point="main", wave_size=32, workgroup_size=group_for(fixture), user_sgprs=count + 1,
                       input_sgprs=count + 2, input_vgprs=1, inline_push_mask=((1 << count) - 1) << 8,
                       set0_sgpr=0), "unexpected argument layout")
     require(r == expected_resources(fixture), "unexpected resource layout")
-    lds = 128 if fixture == "threadgroup_exchange" else 0
+    lds = LDS_BYTES.get(fixture, 0)
     require(c["allocation"]["lds_bytes"] == lds and c["allocation"]["wgp_mode"] is (lds == 0),
             "unexpected LDS or WGP policy for fixture")
     require(c["raw_rsrc"] == [0, 0, 0] and isinstance(c["radv_rsrc"], list) and len(c["radv_rsrc"]) == 3 and
@@ -111,7 +109,7 @@ def package(compiler_dir, resource_report, output):
     require(all(comp[k] == res[k] for k in CHAIN_KEYS), "resource report is from a different compiler input")
     revision, register_sha, types = register_table()
     require(comp["mesa_revision"] == revision and register_sha == comp["register_table_sha256"] and
-            res["fixture_manifest_sha256"] == digest(FIXTURE_MANIFEST), "Mesa pin, register table or fixture manifest differs")
+            res["fixture_manifest_sha256"] == digest(FIXTURE_SUITES[suite_for(fixture)]), "Mesa pin, register table or fixture manifest differs")
     require(check_matched_postprocess(comp, types) == comp["register_fields"],
             "decoded register fields differ from evidence")
     raw, post = comp["aco"], comp["radv_postprocessed"]
@@ -158,7 +156,7 @@ def verify(path):
     validate(manifest, read_bounded(path / code_name, 16384), read_bounded(path / listing_name, 65536), types)
     require(manifest["provenance"]["mesa_revision"] == revision and
             manifest["provenance"]["register_table_sha256"] == register_sha and
-            manifest["provenance"]["fixture_manifest_sha256"] == digest(FIXTURE_MANIFEST),
+            manifest["provenance"]["fixture_manifest_sha256"] == digest(FIXTURE_SUITES[suite_for(manifest["fixture"])]),
             "artifact does not match local Mesa pin, register table or fixture manifest")
 
 

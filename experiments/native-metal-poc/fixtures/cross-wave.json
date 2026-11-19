@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "fixtures": [
+    {
+      "name": "threadgroup_cross_wave",
+      "source": "threadgroup_cross_wave.metal",
+      "entry": "threadgroup_cross_wave",
+      "local_size": [64, 1, 1],
+      "cases": [64, 128, 192],
+      "experimental_semantics": "full 64-thread groups only; exchange between halves; require wave32 for the cross-wave compiler probe",
+      "buffers": [
+        {"index": 0, "access": "read", "type": "uint[]"},
+        {"index": 1, "access": "write", "type": "uint[]"}
+      ]
+    }
+  ]
+}

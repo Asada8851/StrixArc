@@ -6,8 +6,9 @@ import json
 from pathlib import Path
 import re
 import sys
+from compiler_fixtures import LDS_BYTES, LAYOUTS, suite_for
 
-from offline import FIXTURE_MANIFEST, ROOT, ROUTE_A_SCHEMA, check_metadata, digest, fixtures, write_json
+from offline import FIXTURE_SUITES, ROOT, ROUTE_A_SCHEMA, check_metadata, digest, fixtures, write_json
 from probe_nir import NIR_SCHEMA, check_dump
 from probe_radv_import import RADV_IMPORT_SCHEMA
 
@@ -109,8 +110,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("route-a", "nir-run", "radv-run", "output"):
         parser.add_argument("--" + name, required=True, type=Path)
-    parser.add_argument("--fixture", choices=("vector_add", "buffer_fill", "threadgroup_exchange"), default="vector_add")
+    parser.add_argument("--fixture", choices=LAYOUTS, default="vector_add")
     args = parser.parse_args()
+    manifest = FIXTURE_SUITES[suite_for(args.fixture)]
     try:
         args.output.mkdir(parents=True, exist_ok=False)
     except OSError as exc:
@@ -124,7 +126,7 @@ def main():
         require(all(r["schema"] == schema and r["status"] == "passed" for r, schema in
                     zip((route, preflight, radv), (ROUTE_A_SCHEMA, NIR_SCHEMA, RADV_IMPORT_SCHEMA))),
                 "expected three successful input reports")
-        fixture, = [row for row in fixtures() if row["name"] == args.fixture]
+        fixture, = [row for row in fixtures(manifest) if row["name"] == args.fixture]
         source, = [row for row in route["fixtures"] if row["name"] == fixture["name"]]
         generic, = [row for row in preflight["fixtures"] if row["name"] == fixture["name"]]
         meta_path = args.route_a / f"{args.fixture}.metadata.json"
@@ -134,7 +136,7 @@ def main():
         require(all(source[k] == "passed" for k in ("translation", "metadata", "spirv_validation")) and
                 generic["status"] == "passed" and source["source_sha256"] == digest(ROOT / "fixtures" / fixture["source"]) and
                 preflight["route_a_report_sha256"] == digest(args.route_a / "report.json") and
-                route["fixture_manifest_sha256"] == preflight["fixture_manifest_sha256"] == digest(FIXTURE_MANIFEST) and
+                route["fixture_manifest_sha256"] == preflight["fixture_manifest_sha256"] == digest(manifest) and
                 generic["input_sha256"] == source["spirv"]["sha256"] and
                 meta_sha == generic["metadata_sha256"] == source["metadata_sha256"] and
                 radv["fixture"] == fixture["name"] and
@@ -148,12 +150,12 @@ def main():
         meta = json.loads(meta_path.read_text())
         require(meta["stages"][0]["entry_point"] == radv["entry_point"], "metadata entry point mismatch")
         lds_bytes = meta["metal_info"]["static_threadgroup_memory_length"]
-        require(lds_bytes == (128 if args.fixture == "threadgroup_exchange" else 0),
+        require(lds_bytes == LDS_BYTES.get(args.fixture, 0),
                 "unexpected static threadgroup memory length")
         report.update(compare_resources(meta, nir_path.read_text(), fixture),
                       status="passed", schema=2, metadata_sha256=meta_sha, nir_sha256=nir_sha,
                       static_threadgroup_bytes=lds_bytes,
-                      mesa_revision=radv["mesa_revision"], fixture_manifest_sha256=digest(FIXTURE_MANIFEST),
+                      mesa_revision=radv["mesa_revision"], fixture_manifest_sha256=digest(manifest),
                       nir_report_sha256=radv["nir_report_sha256"],
                       specialized_spirv_sha256=radv["specialized_spirv_sha256"])
     except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:

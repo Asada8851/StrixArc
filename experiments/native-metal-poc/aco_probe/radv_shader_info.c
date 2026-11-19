@@ -7,6 +7,12 @@
 #include "radv_pipeline.h"
 #include "radv_shader.h"
 
+#ifdef STRIX_PROBE_CROSS_WAVE
+#define PROBE_THREADS 64
+#else
+#define PROBE_THREADS 32
+#endif
+
 #ifdef STRIX_PROBE_LOWER_ABI
 #include "nir/ac_nir.h"
 #include "nir/nir_builder.h"
@@ -40,6 +46,36 @@ is_scalar_arg(nir_scalar s, struct ac_arg arg)
           nir_scalar_intrinsic_op(s) == nir_intrinsic_load_scalar_arg_amd &&
           nir_intrinsic_base(nir_def_as_intrinsic(s.def)) == arg.arg_index;
 }
+
+#ifdef STRIX_PROBE_CROSS_WAVE
+static bool
+is_constant(nir_scalar s, unsigned value)
+{
+   return nir_scalar_is_const(s) && nir_scalar_as_uint(s) == value;
+}
+
+/* Match the pinned lowering's 4 * min(lane [^ 32], 63). The probe
+ * fixes the group to 64; the clamp does not change legal lane indices. */
+static bool
+check_shared_offset(nir_src src, struct ac_arg packed_lane, bool exchange)
+{
+   nir_scalar s = nir_scalar_chase_movs(nir_get_scalar(src.ssa, 0));
+   if (!is_op(s, nir_op_ishl) || !is_constant(nir_scalar_chase_alu_src(s, 1), 2))
+      return false;
+   s = nir_scalar_chase_alu_src(s, 0);
+   if (!is_op(s, nir_op_umin) || !is_constant(nir_scalar_chase_alu_src(s, 1), 63))
+      return false;
+   s = nir_scalar_chase_alu_src(s, 0);
+   if (exchange) {
+      if (!is_op(s, nir_op_ixor) || !is_constant(nir_scalar_chase_alu_src(s, 1), 32))
+         return false;
+      s = nir_scalar_chase_alu_src(s, 0);
+   }
+   return packed_lane.used && nir_def_instr(s.def)->type == nir_instr_type_intrinsic &&
+          nir_scalar_intrinsic_op(s) == nir_intrinsic_load_vector_arg_amd &&
+          nir_intrinsic_base(nir_def_as_intrinsic(s.def)) == packed_lane.arg_index;
+}
+#endif
 
 static unsigned
 push_dependencies(nir_scalar s, const struct ac_shader_args *args, unsigned depth)
@@ -108,6 +144,7 @@ check_lowered_io(nir_shader *nir, const struct radv_shader_stage *stage, uint32_
 #endif
 #ifdef STRIX_PROBE_THREADGROUP
    unsigned phase = 0;
+   const nir_block *shared_block = NULL;
    const nir_def *input_value = NULL, *shared_value = NULL;
 #endif
    const struct ac_shader_args *args = &stage->args.ac;
@@ -120,13 +157,20 @@ check_lowered_io(nir_shader *nir, const struct radv_shader_stage *stage, uint32_
          switch (in->intrinsic) {
 #ifdef STRIX_PROBE_THREADGROUP
          case nir_intrinsic_store_shared:
-            if (phase != 0 || !input_value ||
+            if (phase != 0 || !input_value || block->cf_node.parent->type != nir_cf_node_function ||
                 nir_scalar_chase_movs(nir_get_scalar(in->src[0].ssa, 0)).def != input_value)
                return false;
+#ifdef STRIX_PROBE_CROSS_WAVE
+            if (in->src[0].ssa->bit_size != 32 || in->src[0].ssa->num_components != 1 ||
+                nir_intrinsic_base(in) || nir_intrinsic_write_mask(in) != 1 ||
+                !check_shared_offset(in->src[1], args->local_invocation_ids_packed, false))
+               return false;
+#endif
             phase = 1;
+            shared_block = block;
             continue;
          case nir_intrinsic_barrier:
-            if (phase != 1 || nir_intrinsic_execution_scope(in) != SCOPE_WORKGROUP ||
+            if (phase != 1 || shared_block != block || nir_intrinsic_execution_scope(in) != SCOPE_WORKGROUP ||
                 nir_intrinsic_memory_scope(in) != SCOPE_WORKGROUP ||
                 nir_intrinsic_memory_modes(in) != nir_var_mem_shared ||
                 nir_intrinsic_memory_semantics(in) != (NIR_MEMORY_ACQUIRE | NIR_MEMORY_RELEASE))
@@ -134,8 +178,12 @@ check_lowered_io(nir_shader *nir, const struct radv_shader_stage *stage, uint32_
             phase = 2;
             continue;
          case nir_intrinsic_load_shared:
-            if (phase != 2 || in->def.num_components != 1 || in->def.bit_size != 32)
+            if (phase != 2 || shared_block != block || in->def.num_components != 1 || in->def.bit_size != 32)
                return false;
+#ifdef STRIX_PROBE_CROSS_WAVE
+            if (nir_intrinsic_base(in) || !check_shared_offset(in->src[0], args->local_invocation_ids_packed, true))
+               return false;
+#endif
             shared_value = &in->def;
             phase = 3;
             continue;
@@ -212,7 +260,7 @@ check_lowered_io(nir_shader *nir, const struct radv_shader_stage *stage, uint32_
       }
    }
 #ifdef STRIX_PROBE_THREADGROUP
-   if (phase != 3 || nir->info.shared_size != 128)
+   if (phase != 3 || nir->info.shared_size != PROBE_THREADS * sizeof(uint32_t))
       return false;
 #endif
 #ifdef STRIX_PROBE_BUFFER_FILL
@@ -403,7 +451,7 @@ int
 strix_probe_shader_info(nir_shader *nir)
 {
    if (nir->info.stage != MESA_SHADER_COMPUTE || nir->info.workgroup_size_variable ||
-       nir->info.workgroup_size[0] != 32 || nir->info.workgroup_size[1] != 1 ||
+       nir->info.workgroup_size[0] != PROBE_THREADS || nir->info.workgroup_size[1] != 1 ||
        nir->info.workgroup_size[2] != 1 || !exec_list_is_singular(&nir->functions))
       return 2;
    nir_function_impl *impl = nir_shader_get_entrypoint(nir);

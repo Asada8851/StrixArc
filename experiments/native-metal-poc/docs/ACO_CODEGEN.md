@@ -95,7 +95,7 @@ hash, and records both report hashes. This is consistency, not signing or hardwa
 The 780M translator profile is evidence upstream of this artifact, not a measured gfx1150 profile.
 
 Version 1 accepts an explicit allowlist of authored direct fixtures: `vector_add`, `buffer_fill`,
-and `threadgroup_exchange`.
+`threadgroup_exchange`, and [`threadgroup_cross_wave`](CROSS_WAVE.md).
 For `vector_add`, the 48-byte declared push
 span is distinct from four inline words and six input SGPRs are distinct from five user SGPRs.
 No VA or synthetic address high word, populated descriptor or push bytes, grid dimensions,

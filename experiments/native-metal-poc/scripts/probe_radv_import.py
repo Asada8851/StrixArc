@@ -10,7 +10,8 @@ import shlex
 import sys
 import tempfile
 
-from offline import ROOT, command, digest, write_json
+from compiler_fixtures import LDS_BYTES, LAYOUTS, group_for, suite_for
+from offline import FIXTURE_SUITES, ROOT, command, digest, write_json
 from probe_nir import MESA_BUILD, NIR_SCHEMA, check_dump, run_step
 
 TARGET = "src/compiler/spirv/spirv2nir"
@@ -34,8 +35,39 @@ REFERENCE_LIBS = ["src/vulkan/runtime/libvulkan_runtime.a", "src/vulkan/runtime/
                   "src/vulkan/util/libvulkan_util.a"]
 
 
+def check_lds_disassembly(text, fixture):
+    exchange = (r"(?ms)^\s*buffer_load_\w+.*?^\s*ds_(?:write|store)_b32\b.*?"
+                r"^\s*ds_(?:read|load)_b32\b.*?^\s*s_waitcnt[^\n]*lgkmcnt\(0\).*?"
+                r"^\s*buffer_store_\w+")
+    if not re.search(exchange, text):
+        raise ValueError("expected ordered LDS exchange and wait before the output store")
+    ops = [line.split("//", 1)[0].strip() for line in text.splitlines()]
+    barriers = [i for i, op in enumerate(ops) if re.match(r"s_barrier\b", op)]
+    if fixture == "threadgroup_cross_wave":
+        stores = [i for i, op in enumerate(ops) if re.match(r"ds_(?:write|store)_b32\b", op)]
+        loads = [i for i, op in enumerate(ops) if re.match(r"ds_(?:read|load)_b32\b", op)]
+        if (len(stores) != 1 or len(loads) != 1 or len(barriers) != 1 or
+                not stores[0] < barriers[0] < loads[0] or any(
+                    re.match(r"s_barrier_(?:signal|wait)\b", op) for op in ops)):
+            raise ValueError("expected inter-wave barrier between LDS store and load")
+        def release_wait(op):
+            if re.match(r"s_waitcnt\s+.*\blgkmcnt\(0\)", op):
+                return True
+            match = re.fullmatch(r"s_waitcnt_depctr\s+(.*)", op)
+            if not match:
+                return False
+            operand = match[1]
+            if re.fullmatch(r"0x[0-9a-fA-F]{1,4}", operand):
+                return (int(operand, 16) & 0x1c) == 0  # gfx11 vm_vsrc: bits [4:2]
+            return bool(re.search(r"\bvm_vsrc\(0\)", operand))
+        if not any(release_wait(op) for op in ops[stores[0] + 1:barriers[0]]):
+            raise ValueError("expected LDS release wait before inter-wave barrier")
+    elif barriers:
+        raise ValueError("unexpected hardware workgroup barrier for single wave")
+
+
 def verify_code(record, out, *, reference=False, fixture="vector_add"):
-    bindings = {"vector_add": 4, "buffer_fill": 3, "threadgroup_exchange": 2}[fixture]
+    bindings = len(LAYOUTS[fixture])
     code = bytes.fromhex(record.pop("machine_code_hex"))
     length = record["exec_bytes"]
     if not (0 < length <= len(code) == record["code_dw"] * 4 <= 16384 and length % 4 == 0 and
@@ -67,12 +99,10 @@ def verify_code(record, out, *, reference=False, fixture="vector_add"):
             len(re.findall(r"(?m)^\s*(?:s_)?buffer_load_\w+", text)) != bindings - 1 or
             len(re.findall(r"(?m)^\s*buffer_store_\w+", text)) != 1):
         raise ValueError(f"gfx1150 disassembly did not validate: {text}")
-    if fixture == "threadgroup_exchange":
-        if (record["lds_bytes"] != 128 or record["wgp_mode"] or
-                not re.search(r"(?ms)^\s*buffer_load_\w+.*?^\s*ds_(?:write|store)_b32\b.*?"
-                              r"^\s*ds_(?:read|load)_b32\b.*?^\s*s_waitcnt[^\n]*lgkmcnt\(0\).*?"
-                              r"^\s*buffer_store_\w+", text)):
-            raise ValueError(f"expected ordered LDS write/read in single-wave ISA: {text}")
+    if record["lds_bytes"] != LDS_BYTES.get(fixture, 0) or record["wgp_mode"] is not (fixture not in LDS_BYTES):
+        raise ValueError("unexpected LDS or WGP policy")
+    if fixture in LDS_BYTES:
+        check_lds_disassembly(text, fixture)
     decoder = run_step(["llvm-objdump", "--version"]).splitlines()[1].strip()
     binary = out / f"{fixture}.gfx1150.bin"
     listing = out / f"{fixture}.gfx1150.s"
@@ -97,7 +127,7 @@ def check_reference_registers(record, register_types):
                 "TIDIG_COMP_CNT": 0, "TG_SIZE_EN": 0, "FLOAT_MODE": record["float_mode"],
                 "MEM_ORDERED": record["mem_ordered"], "SHARED_VGPR_CNT": record["shared_vgprs"] // 8,
                 "INST_PREF_SIZE": (record["exec_bytes"] + 127) // 128}
-    if record["instruction_prefetch_distance"] != 0 or record["lds_bytes"] not in (0, 128) or any(fields[k] != v for k, v in expected.items()):
+    if record["instruction_prefetch_distance"] != 0 or record["lds_bytes"] not in (0, *LDS_BYTES.values()) or any(fields[k] != v for k, v in expected.items()):
         raise ValueError(f"unexpected gfx1150 reference configuration: {fields}")
     return fields
 
@@ -127,7 +157,7 @@ def verify_shader_info(cases):
 
 
 def check_assembly(assembly, entry, fixture="vector_add"):
-    extensions = ['"SPV_KHR_maximal_reconvergence"'] if fixture == "threadgroup_exchange" else []
+    extensions = ['"SPV_KHR_maximal_reconvergence"'] if fixture in LDS_BYTES else []
     if (re.findall(r"(?m)^\s*OpCapability (.+)$", assembly) != ["Shader"] or
             re.findall(r"(?m)^\s*OpMemoryModel (.+)$", assembly) != ["Logical GLSL450"] or
             re.findall(r"(?m)^\s*OpExtension (.+)$", assembly) != extensions):
@@ -135,7 +165,7 @@ def check_assembly(assembly, entry, fixture="vector_add"):
     entries = re.findall(r'(?m)^\s*OpEntryPoint\s+(\w+)\s+%\S+\s+"([^"]+)"', assembly)
     if entries != [("GLCompute", entry)]:
         raise ValueError("expected exactly one matching compute entry point")
-    if fixture == "threadgroup_exchange" and not re.search(
+    if fixture in LDS_BYTES and not re.search(
             r"(?m)^\s*OpExecutionMode %\S+ MaximallyReconvergesKHR\s*$", assembly):
         raise ValueError("expected maximal reconvergence execution mode")
 
@@ -171,7 +201,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--nir-run", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
-    parser.add_argument("--fixture", choices=("vector_add", "buffer_fill", "threadgroup_exchange"), default="vector_add")
+    parser.add_argument("--fixture", choices=LAYOUTS, default="vector_add")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--shader-info", action="store_true", help="measure actual fixture shader info and argument allocation")
     mode.add_argument("--lower-abi", action="store_true", help="test selected descriptor and ABI lowering passes")
@@ -219,7 +249,8 @@ def main():
         prior = json.loads(prior_bytes)
         vector, = [row for row in prior["fixtures"] if row["name"] == fixture]
         if (prior["schema"] != NIR_SCHEMA or prior["status"] != "passed" or prior["mesa_revision"] != pin["revision"] or
-                prior["validator_args"] != FLAGS or vector["status"] != "passed" or vector["workgroup_size"] != [32, 1, 1]):
+                prior["validator_args"] != FLAGS or vector["status"] != "passed" or vector["workgroup_size"] != group_for(fixture) or
+                prior["fixture_manifest_sha256"] != digest(FIXTURE_SUITES[suite_for(fixture)])):
             raise ValueError(f"expected successful pinned {fixture} preflight")
         source = args.nir_run / f"{fixture}.specialized.spv"
         if not 20 <= source.stat().st_size < 16384 or digest(source) != vector["specialized_spirv_sha256"]:
@@ -247,8 +278,10 @@ def main():
                 abi_define = ["-DSTRIX_PROBE_LOWER_ABI"] if lower else []
                 if fixture == "buffer_fill":
                     abi_define += ["-DSTRIX_PROBE_BUFFER_FILL"]
-                if fixture == "threadgroup_exchange":
+                if fixture in LDS_BYTES:
                     abi_define += ["-DSTRIX_PROBE_THREADGROUP"]
+                if fixture == "threadgroup_cross_wave":
+                    abi_define += ["-DSTRIX_PROBE_CROSS_WAVE"]
                 if args.aco or args.postprocess:
                     abi_define += ["-DSTRIX_PROBE_ACO"]
                 if args.postprocess:
@@ -302,7 +335,7 @@ def main():
             ops = ["load_ubo", "load_ssbo", "store_ssbo", "load_push_constant"]
             counts = {op: len(re.findall(rf"@{op}\b", dump)) for op in ops}
             expected = {"vector_add": (1, 2, 1, 5), "buffer_fill": (2, 0, 1, 4),
-                        "threadgroup_exchange": (0, 1, 1, 3)}[fixture]
+                        **dict.fromkeys(LDS_BYTES, (0, 1, 1, 3))}[fixture]
             if tuple(counts.values()) != expected:
                 raise ValueError(f"expected explicit buffer/push operations: {counts}")
             path = out / f"{fixture}.radv-import.nir.txt"

@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TARGET = "gfx1150"
 MAX_INPUT = 64 * 1024 * 1024
 FIXTURE_MANIFEST = ROOT / "fixtures/manifest.json"
+FIXTURE_SUITES = {"default": FIXTURE_MANIFEST, "cross-wave": ROOT / "fixtures/cross-wave.json"}
 ROUTE_A_SCHEMA = 2
 
 
@@ -79,8 +80,8 @@ def command(argv, timeout=20, memory_limit=False, cwd=None, stdin_data=None):
         return result
 
 
-def fixtures():
-    data = json.loads(FIXTURE_MANIFEST.read_text())
+def fixtures(manifest=FIXTURE_MANIFEST):
+    data = json.loads(manifest.read_text())
     if data.get("schema") != 1:
         raise ValueError("unsupported fixture schema")
     names = set()
@@ -103,8 +104,8 @@ def doctor():
             "hardware_execution": "not_attempted", "pins": json.loads((ROOT / "dependencies.lock.json").read_text())}
 
 
-def generate(output):
-    rows = fixtures()
+def generate(output, manifest=FIXTURE_MANIFEST):
+    rows = fixtures(manifest)
     if platform.system() != "Darwin" or not shutil.which("xcrun"):
         return {"schema": 1, "status": "skipped", "reason": "macOS with Xcode Metal tools (xcrun metal/metallib) is required", "target": TARGET, "fixtures": []}
     output.mkdir(parents=True, exist_ok=True)
@@ -178,13 +179,13 @@ def profile_feature(profile, name):
     return False
 
 
-def run_lab(generated, output, translator, profile, validator):
-    rows = fixtures()
+def run_lab(generated, output, translator, profile, validator, manifest=FIXTURE_MANIFEST):
+    rows = fixtures(manifest)
     provenance_file = generated / "generation.json"
     provenance = json.loads(provenance_file.read_text()) if provenance_file.is_file() else {}
     records = {r["name"]: r for r in provenance.get("fixtures", [])}
     output.mkdir(parents=True, exist_ok=True)
-    report = {"schema": ROUTE_A_SCHEMA, "fixture_manifest_sha256": digest(FIXTURE_MANIFEST),
+    report = {"schema": ROUTE_A_SCHEMA, "fixture_manifest_sha256": digest(manifest),
               "target": TARGET, "fixtures": [], "gfx1150_codegen": "not_implemented", "hardware_execution": "not_attempted"}
     metrics = []
     for row in rows:
@@ -201,6 +202,11 @@ def run_lab(generated, output, translator, profile, validator):
                 artifact.stat().st_size > MAX_INPUT or proof.get("metallib_sha256") != digest(artifact)):
             item.update(status="failed", reason="missing/stale authored fixture provenance or input too large")
             continue
+        if manifest == FIXTURE_SUITES["cross-wave"]:
+            air = generated / (row["name"] + ".air")
+            if not air.is_file() or not 0 < air.stat().st_size <= MAX_INPUT or proof.get("air_sha256") != digest(air):
+                item.update(status="failed", reason="missing or mismatched cross-wave AIR")
+                continue
         if not translator or not Path(translator).is_file():
             item.update(status="skipped", reason="metal2vulkan CLI unavailable; see doctor/build log")
             continue
@@ -260,21 +266,28 @@ def run_lab(generated, output, translator, profile, validator):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("doctor", "generate", "run"))
-    parser.add_argument("--generated", type=Path, default=ROOT / "generated")
-    parser.add_argument("--output", type=Path, default=ROOT / "build" / "lab")
+    parser.add_argument("--generated", type=Path)
+    parser.add_argument("--output", type=Path)
     parser.add_argument("--translator", default=str(ROOT / "third_party/metal2vulkan/target/release/metal2vulkan"))
     parser.add_argument("--profile", type=Path)
     parser.add_argument("--validator", default=shutil.which("spirv-val"))
     parser.add_argument("--require-complete", action="store_true")
+    parser.add_argument("--suite", choices=FIXTURE_SUITES, default="default")
     args = parser.parse_args()
+    manifest = FIXTURE_SUITES[args.suite]
+    args.generated = args.generated or ROOT / ("generated" if args.suite == "default" else "generated-cross-wave")
+    args.output = args.output or ROOT / "build" / ("lab" if args.suite == "default" else "cross-wave-lab")
+    if args.suite == "cross-wave" and (args.generated.resolve() == (ROOT / "generated").resolve() or
+                                      args.output.resolve() == (ROOT / "build/lab").resolve()):
+        parser.error("cross-wave requires separate generated and report directories")
     try:
         if args.action == "doctor":
             result = doctor()
         elif args.action == "generate":
-            result = generate(args.generated)
+            result = generate(args.generated, manifest)
             write_json(args.generated / "generation.json", result)
         else:
-            result = run_lab(args.generated, args.output, args.translator, args.profile, args.validator)
+            result = run_lab(args.generated, args.output, args.translator, args.profile, args.validator, manifest)
             write_json(args.output / "report.json", result)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         result = {"status": "failed", "reason": str(exc)}

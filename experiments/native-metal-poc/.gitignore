@@ -1,5 +1,6 @@
 /third_party/
 /build/
 /generated/
+/generated-cross-wave/
 __pycache__/
 *.pyc

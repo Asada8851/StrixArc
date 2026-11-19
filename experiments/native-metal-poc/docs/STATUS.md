@@ -114,8 +114,9 @@ probe also validates postprocessed fields on exactly the restricted artifact's c
 The restricted `vector_add` result now has a closed offline compiler artifact schema and
 packager/verifier. A second authored fixture, `buffer_fill`, now passes the same offline
 compiler and artifact gates with its own resource contract. `threadgroup_exchange` now
-also passes with explicit LDS and a single-wave barrier. Next: test an authored multi-wave
-barrier offline before extending the synchronization claims; no dispatch/readback has been tested.
+also passes with explicit LDS and a single-wave barrier. The 64-thread cross-wave fixture
+from `output2` passes offline through ACO and packaging; a hardware `s_barrier` is present
+in the decoded ISA. See [CROSS_WAVE](CROSS_WAVE.md). GPU execution and readback remain untested.
 
 G0 audit remains preliminary, not a 25–55 hour completed review. No trustworthy complete session
 labor timer was captured; do not fabricate actual engineer-hours or revise the original G0–G8

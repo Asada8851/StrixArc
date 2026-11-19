@@ -10,7 +10,7 @@ import shutil
 import sys
 import tempfile
 
-from offline import FIXTURE_MANIFEST, MAX_INPUT, ROOT, ROUTE_A_SCHEMA, check_metadata, check_spirv, command, digest, fixtures, write_json
+from offline import FIXTURE_SUITES, MAX_INPUT, ROOT, ROUTE_A_SCHEMA, check_metadata, check_spirv, command, digest, fixtures, write_json
 
 MESA_BUILD = ROOT / "build/aco-mesa"
 PROFILE = ROOT / "third_party/metal2vulkan/crates/metal2vulkan-validation/profiles/amd-780m-hawkpoint-radv.json"
@@ -110,6 +110,7 @@ def run_fixture(row, evidence, source_dir, out, tool, flags):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--route-a", required=True, type=Path)
+    parser.add_argument("--suite", choices=FIXTURE_SUITES, default="default")
     parser.add_argument("--output", required=True, type=Path, help="new directory; never reuse stale outputs")
     args = parser.parse_args()
     out = args.output.resolve()
@@ -133,11 +134,12 @@ def main():
         source = args.route_a.resolve()
         upstream_bytes = (source / "report.json").read_bytes()
         upstream = json.loads(upstream_bytes)
-        manifest_hash = digest(FIXTURE_MANIFEST)
+        manifest = FIXTURE_SUITES[args.suite]
+        manifest_hash = digest(manifest)
         if (upstream.get("schema") != ROUTE_A_SCHEMA or upstream.get("status") != "passed" or
                 upstream.get("fixture_manifest_sha256") != manifest_hash):
             raise ValueError("a successful Route A schema 2 report for this manifest is required; rerun offline.py")
-        fixture_rows = fixtures()
+        fixture_rows = fixtures(manifest)
         rows = exact_fixture_rows(upstream["fixtures"], {r["name"] for r in fixture_rows})
         profile_hash = digest(PROFILE)
         profile = json.loads(PROFILE.read_text())
