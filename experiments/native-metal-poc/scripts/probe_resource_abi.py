@@ -147,7 +147,10 @@ def main():
         meta = json.loads(meta_path.read_text())
         require(meta["stages"][0]["entry_point"] == radv["entry_point"], "metadata entry point mismatch")
         report.update(compare_resources(meta, nir_path.read_text(), fixture),
-                      status="passed", metadata_sha256=meta_sha, nir_sha256=nir_sha, mesa_revision=radv["mesa_revision"])
+                      status="passed", schema=2, metadata_sha256=meta_sha, nir_sha256=nir_sha,
+                      mesa_revision=radv["mesa_revision"], fixture_manifest_sha256=digest(FIXTURE_MANIFEST),
+                      nir_report_sha256=radv["nir_report_sha256"],
+                      specialized_spirv_sha256=radv["specialized_spirv_sha256"])
     except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:
         report["reason"] = str(exc)
     write_json(args.output / "report.json", report)

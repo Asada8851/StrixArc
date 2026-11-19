@@ -76,5 +76,27 @@ observed FP/memory mode fields did not change. Independent decoding checks the p
 fields against the same pinned register table. Instruction prefetch distance stays synthetic
 zero; no GPU VA, command packets or dispatch state were generated.
 
-Next: define a versioned offline metadata contract that binds the ISA, argument layout and
-postprocessed fields to the same compile, while keeping addresses and submission state out.
+## Offline compiler artifact v1
+
+```sh
+python3 scripts/probe_resource_abi.py --route-a build/route-a-v2 --nir-run build/nir-v2 \
+  --radv-run build/radv-import-v2 --output build/resource-abi-package
+python3 scripts/package_compiler_artifact.py package --compiler build/matched-postprocess-checked \
+  --resources build/resource-abi-package/report.json --output build/vector-add-offline-v1
+python3 scripts/package_compiler_artifact.py verify build/vector-add-offline-v1
+```
+
+The package contains only `artifact.json`, `vector_add.gfx1150.bin`, and the matching `.s`.
+Use a fresh output directory. The manifest is written last and the validator checks the closed
+schema, file set, full binary and executable-prefix lengths/hashes, listing hash and decoded RADV
+register fields against the local pinned register table. Package creation requires resource
+report schema 2, links both reports by Mesa revision, parent NIR report and specialized SPIR-V
+hash, and records both report hashes. This is consistency, not signing or hardware attestation.
+The 780M translator profile is evidence upstream of this artifact, not a measured gfx1150 profile.
+
+Version 1 deliberately accepts only the authored direct `vector_add`. The 48-byte declared push
+span is distinct from four inline words and six input SGPRs are distinct from five user SGPRs.
+No VA or synthetic address high word, populated descriptor or push bytes, grid dimensions,
+packets or submission state are included. This is an offline compiler artifact, not a runnable
+GPU pipeline. Next: add a second authored compute fixture offline to validate which parts of
+the contract can be generalized without weakening these checks.

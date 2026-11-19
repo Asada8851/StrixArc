@@ -111,7 +111,9 @@ independently decodes its complete instruction prefix. See [ACO_CODEGEN](ACO_COD
 The stock `radv_compile_cs` reference now builds and runs offline, with matching selected ABI
 metadata, different instruction bytes, and validated stock `rsrc1/2/3` fields. A matched-NIR
 probe also validates postprocessed fields on exactly the restricted artifact's code bytes.
-Next: define the offline compiler metadata contract; no dispatch/readback has been tested.
+The restricted `vector_add` result now has a closed offline compiler artifact schema and
+packager/verifier. Next: validate generalization on a second authored fixture offline;
+no dispatch/readback has been tested.
 
 G0 audit remains preliminary, not a 25–55 hour completed review. No trustworthy complete session
 labor timer was captured; do not fabricate actual engineer-hours or revise the original G0–G8
