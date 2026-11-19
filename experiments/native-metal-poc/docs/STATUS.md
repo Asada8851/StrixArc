@@ -102,9 +102,11 @@ hardware failures reproduced in this pass; no production fixes were attempted.
 The generic Mesa SPIR-V→NIR frontend preflight now passes on all five authored inputs. See
 [NIR_PROBE](NIR_PROBE.md) for the reproducer and scope. The restricted RADV-format import
 also produced validated explicit I/O for `vector_add`. The logical resource comparison and
-source-level RADV argument audit are in [RESOURCE_ABI](RESOURCE_ABI.md). Next: run the pinned
-RADV shader-info and shader-argument passes to measure direct and forced-indirect user SGPR
-layouts. Do not send either frontend probe's NIR directly to `aco_compile_shader`.
+source-level RADV argument audit are in [RESOURCE_ABI](RESOURCE_ABI.md). The real RADV
+argument allocator passes synthetic cases and now also consumes shader info measured from
+the optimized `vector_add` fixture (direct and forced-indirect). Next: verify pinned descriptor
+and ABI lowering with an explicit set-0 layout. Do not send either frontend probe's NIR
+directly to `aco_compile_shader`.
 
 G0 audit remains preliminary, not a 25–55 hour completed review. No trustworthy complete session
 labor timer was captured; do not fabricate actual engineer-hours or revise the original G0–G8

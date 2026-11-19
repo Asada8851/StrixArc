@@ -9,6 +9,10 @@
 #include "spirv_info.h"
 #include "util/ralloc.h"
 
+#ifdef STRIX_PROBE_SHADER_INFO
+int strix_probe_shader_info(nir_shader *nir);
+#endif
+
 #ifdef NDEBUG
 #error This probe requires NIR validation in a debug or debugoptimized Mesa build.
 #endif
@@ -62,8 +66,12 @@ main(int argc, char **argv)
       nir_lower_explicit_io(nir, nir_var_mem_ubo | nir_var_mem_ssbo,
                             nir_address_format_vec2_index_32bit_offset);
       nir_validate_shader(nir, "restricted RADV-format explicit IO");
+#ifdef STRIX_PROBE_SHADER_INFO
+      status = strix_probe_shader_info(nir);
+#else
       nir_print_shader(nir, stdout);
       status = 0;
+#endif
    }
    ralloc_free(nir);
    glsl_type_singleton_decref();

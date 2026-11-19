@@ -47,3 +47,50 @@ python3 scripts/probe_resource_abi.py --route-a build/route-a-v2 --nir-run build
   should measure `user_sgprs_locs`, inline mask, total count and dynamic flags for direct and
   forced-indirect cases before ACO. Actual GPU VA/ranges, address high bits, wave size and shader
   execution are outside this increment.
+
+## Allocator measured with synthetic shader info
+
+```sh
+python3 scripts/probe_radv_args.py --output build/radv-args-checked
+readelf -d build/radv-args-checked/radv_args
+```
+
+The probe builds individual Mesa object targets and calls the real `radv_declare_shader_args`
+without loading the driver. Input is synthetic non-heap compute info for `GFX11_5`, descriptor
+set mask `1`, inline candidate mask `0xf00`, no dynamic descriptors. A fresh stage is used per case.
+
+| Case | Descriptor pointer | Push upload pointer | Inline push | User SGPR count |
+|---|---|---|---|---:|
+| Direct | set 0 at SGPR 0 | absent | SGPRs 1–4 | 5 |
+| Forced indirect | table at SGPR 0 | absent | SGPRs 1–4 | 5 |
+| Cannot inline all | set 0 at SGPR 0 | SGPR 1 | SGPRs 2–5 | 6 |
+
+All three kept mask `0xf00`; the first two differ in slot semantics, not count. The probe
+also checks the types, register file, width and offsets of the actual `ac_shader_args`. `readelf`
+reported no direct Vulkan loader or ICD dependencies. The report records Mesa revision, object
+hashes and executable hash. This does **not** fill in the real fixture's `user_sgprs`: the probe
+supplies the shader-info flags instead of measuring them from optimized NIR.
+
+## Measured allocator inputs from `vector_add` NIR
+
+```sh
+python3 scripts/probe_radv_import.py --nir-run build/nir-v2 --shader-info --output build/shader-info-checked
+readelf -d build/shader-info-checked/radv_import
+```
+
+`aco_probe/radv_shader_info.c` starts from the restricted import, explicitly selects wave32,
+lowers system values, and runs a bounded optimization loop before gathering NIR info. This is
+not RADV's full frontend or its subgroup selection policy. The probe runs original Mesa
+`radv_nir_shader_info_init`, `radv_nir_shader_info_pass` and `radv_declare_shader_args`, with a
+zero-initialized non-dynamic layout and `stage.key.indirect_bindable` as the sole case switch.
+The helper links Mesa compiler archives and selected object files, not the Radeon ICD.
+
+Both cases measured set mask `0x1`, push span 48 bytes, inline candidate and allocated masks
+`0xf00`, and no dynamic descriptors or upload pointer. Direct allocates a set pointer at
+user SGPR 0; forced indirect allocates a table pointer there instead. Both put four inline
+dwords in user SGPRs 1–4, for five user SGPRs total. Unlike the synthetic test, the masks
+and flags came from analysis of the authored shader's optimized NIR. This result applies
+only to the specialized input and selected policy. Actual descriptor placement/lowering,
+the final GPU shader ABI, ACO codegen and dispatch remain untested. Next, exercise the pinned
+descriptor and ABI lowering passes with an explicit layout for set 0 and verify that no
+unresolved resource or push intrinsics reach ACO.
