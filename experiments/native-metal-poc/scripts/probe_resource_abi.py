@@ -109,12 +109,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("route-a", "nir-run", "radv-run", "output"):
         parser.add_argument("--" + name, required=True, type=Path)
+    parser.add_argument("--fixture", choices=("vector_add", "buffer_fill"), default="vector_add")
     args = parser.parse_args()
     try:
         args.output.mkdir(parents=True, exist_ok=False)
     except OSError as exc:
         parser.error(str(exc))
-    report = {"schema": 1, "fixture": "vector_add", "scope": "logical resources, pre-RADV descriptor ABI",
+    report = {"schema": 1, "fixture": args.fixture, "scope": "logical resources, pre-RADV descriptor ABI",
               "status": "failed", "descriptor_offsets": None, "user_sgprs": None,
               "gfx1150_codegen": "not_attempted", "hardware_execution": "not_attempted"}
     try:
@@ -123,11 +124,11 @@ def main():
         require(all(r["schema"] == schema and r["status"] == "passed" for r, schema in
                     zip((route, preflight, radv), (ROUTE_A_SCHEMA, NIR_SCHEMA, RADV_IMPORT_SCHEMA))),
                 "expected three successful input reports")
-        fixture, = [row for row in fixtures() if row["name"] == "vector_add"]
+        fixture, = [row for row in fixtures() if row["name"] == args.fixture]
         source, = [row for row in route["fixtures"] if row["name"] == fixture["name"]]
         generic, = [row for row in preflight["fixtures"] if row["name"] == fixture["name"]]
-        meta_path = args.route_a / "vector_add.metadata.json"
-        nir_path = args.radv_run / "vector_add.radv-import.nir.txt"
+        meta_path = args.route_a / f"{args.fixture}.metadata.json"
+        nir_path = args.radv_run / f"{args.fixture}.radv-import.nir.txt"
         meta_sha, nir_sha = digest(meta_path), digest(nir_path)
         mesa_pin = json.loads((ROOT / "dependencies.lock.json").read_text())["projects"]["mesa"]["revision"]
         require(all(source[k] == "passed" for k in ("translation", "metadata", "spirv_validation")) and

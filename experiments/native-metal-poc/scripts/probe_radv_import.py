@@ -34,12 +34,14 @@ REFERENCE_LIBS = ["src/vulkan/runtime/libvulkan_runtime.a", "src/vulkan/runtime/
                   "src/vulkan/util/libvulkan_util.a"]
 
 
-def verify_code(record, out, *, reference=False):
+def verify_code(record, out, *, reference=False, fixture="vector_add"):
+    bindings = {"vector_add": 4, "buffer_fill": 3}[fixture]
     code = bytes.fromhex(record.pop("machine_code_hex"))
     length = record["exec_bytes"]
     if not (0 < length <= len(code) == record["code_dw"] * 4 <= 16384 and length % 4 == 0 and
             (record["wave_size"], record["symbols"], record["constant_bytes"]) == (32, 0, None if reference else 0) and
-            (record["user_sgprs"], record["set0_sgpr"], record["inline_push_mask"]) == (5, 0, 0xf00)):
+            (record["user_sgprs"], record["set0_sgpr"], record["inline_push_mask"]) ==
+            (bindings + 1, 0, ((1 << bindings) - 1) << 8)):
         raise ValueError("unexpected ACO output or shader argument metadata")
     # Wrap the raw bytes without assembling instructions: llvm-mc --show-encoding
     # re-encodes the mnemonic and can canonicalize bits from the original input.
@@ -51,7 +53,7 @@ def verify_code(record, out, *, reference=False):
         if wrapped["exit"] != 0 or wrapped.get("output"):
             raise ValueError(f"LLVM byte wrapper failed: {wrapped}")
         result = command(["llvm-objdump", "-d", "--mcpu=gfx1150", "--mattr=+wavefrontsize32,-wavefrontsize64", obj])
-        text = result.get("output", "").replace(str(obj), "vector_add.gfx1150 (temporary ELF wrapper)").strip() + "\n"
+        text = result.get("output", "").replace(str(obj), f"{fixture}.gfx1150 (temporary ELF wrapper)").strip() + "\n"
     decoded = bytearray()
     for address, words in re.findall(r"(?m)//[ \t]+([0-9A-Fa-f]+):[ \t]+"
                                      r"([0-9A-Fa-f]{8}(?:[ \t]+[0-9A-Fa-f]{8})*)"
@@ -62,12 +64,12 @@ def verify_code(record, out, *, reference=False):
             decoded.extend(int(word, 16).to_bytes(4, "little"))
     if (result["exit"] != 0 or result.get("truncated") or re.search(r"(?im)\b(?:warning|error):", text) or
             decoded != code[:length] or "<unknown>" in text or not re.search(r"(?m)^\s*s_endpgm\b", text) or
-            len(re.findall(r"(?m)^\s*(?:s_)?buffer_load_\w+", text)) != 3 or
+            len(re.findall(r"(?m)^\s*(?:s_)?buffer_load_\w+", text)) != bindings - 1 or
             len(re.findall(r"(?m)^\s*buffer_store_\w+", text)) != 1):
         raise ValueError(f"gfx1150 disassembly did not validate: {text}")
     decoder = run_step(["llvm-objdump", "--version"]).splitlines()[1].strip()
-    binary = out / "vector_add.gfx1150.bin"
-    listing = out / "vector_add.gfx1150.s"
+    binary = out / f"{fixture}.gfx1150.bin"
+    listing = out / f"{fixture}.gfx1150.s"
     binary.write_bytes(code)
     listing.write_text(text)
     return {**record, "target": "gfx1150", "code_sha256": digest(binary),
@@ -158,6 +160,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--nir-run", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--fixture", choices=("vector_add", "buffer_fill"), default="vector_add")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--shader-info", action="store_true", help="measure actual fixture shader info and argument allocation")
     mode.add_argument("--lower-abi", action="store_true", help="test selected descriptor and ABI lowering passes")
@@ -165,6 +168,9 @@ def main():
     mode.add_argument("--postprocess", action="store_true", help="compare raw ACO and RADV on cloned NIR")
     mode.add_argument("--radv-reference", action="store_true", help="call pinned radv_compile_cs offline")
     args = parser.parse_args()
+    fixture = args.fixture
+    if fixture == "buffer_fill" and (args.shader_info or args.radv_reference):
+        parser.error("buffer_fill is not supported by --shader-info or --radv-reference yet")
     out = args.output.resolve()
     try:
         out.mkdir(parents=True, exist_ok=False)
@@ -184,14 +190,14 @@ def main():
     if args.shader_info:
         report.update(scope="restricted vector_add shader info and argument allocation", schema=1)
     if args.lower_abi:
-        report.update(scope="restricted vector_add descriptor and ABI lowering", schema=1)
+        report.update(scope=f"restricted {fixture} descriptor and ABI lowering", schema=1)
     if args.aco:
-        report.update(scope="restricted vector_add direct offline ACO code generation", schema=1,
+        report.update(scope=f"restricted {fixture} direct offline ACO code generation", schema=1,
                       gfx1150_codegen="failed")
     if args.radv_reference:
         report.update(scope="stock radv_compile_cs with offline target model", schema=1, gfx1150_codegen="failed")
     if args.postprocess:
-        report.update(scope="same-NIR raw ACO and RADV postprocess comparison", schema=1, gfx1150_codegen="failed")
+            report.update(scope="same-NIR raw ACO and RADV postprocess comparison", schema=1, gfx1150_codegen="failed")
     try:
         pin = json.loads((ROOT / "dependencies.lock.json").read_text())["projects"]["mesa"]
         git = ["git", "-C", ROOT / pin["path"]]
@@ -200,11 +206,11 @@ def main():
             raise ValueError("expected a clean pinned Mesa tree")
         prior_bytes = (args.nir_run / "report.json").read_bytes()
         prior = json.loads(prior_bytes)
-        vector, = [row for row in prior["fixtures"] if row["name"] == "vector_add"]
+        vector, = [row for row in prior["fixtures"] if row["name"] == fixture]
         if (prior["schema"] != NIR_SCHEMA or prior["status"] != "passed" or prior["mesa_revision"] != pin["revision"] or
                 prior["validator_args"] != FLAGS or vector["status"] != "passed" or vector["workgroup_size"] != [32, 1, 1]):
-            raise ValueError("expected successful pinned vector_add preflight")
-        source = args.nir_run / "vector_add.specialized.spv"
+            raise ValueError(f"expected successful pinned {fixture} preflight")
+        source = args.nir_run / f"{fixture}.specialized.spv"
         if not 20 <= source.stat().st_size < 16384 or digest(source) != vector["specialized_spirv_sha256"]:
             raise ValueError("specialized input differs from preflight or exceeds probe bounds")
         compile_args, link = mesa_recipe()
@@ -228,6 +234,8 @@ def main():
                 info_obj = Path(temp) / "info.o"
                 info_source = ROOT / ("aco_probe/radv_reference.c" if args.radv_reference else "aco_probe/radv_shader_info.c")
                 abi_define = ["-DSTRIX_PROBE_LOWER_ABI"] if lower else []
+                if fixture == "buffer_fill":
+                    abi_define += ["-DSTRIX_PROBE_BUFFER_FILL"]
                 if args.aco or args.postprocess:
                     abi_define += ["-DSTRIX_PROBE_ACO"]
                 if args.postprocess:
@@ -255,7 +263,7 @@ def main():
                     record = record["aco"]
                 else:
                     report["register_fields"] = check_reference_registers(record, types)
-            report.update(aco=verify_code(record, out, reference=args.radv_reference), gfx1150_codegen="passed",
+            report.update(aco=verify_code(record, out, reference=args.radv_reference, fixture=fixture), gfx1150_codegen="passed",
                           selected_descriptor_abi_lowering="passed", address32_hi=0,
                           address32_hi_policy="synthetic, no GPU VA assigned",
                           wave_size_policy="explicit wave32, not RADV selection")
@@ -267,7 +275,7 @@ def main():
             names = re.findall(r"(?m)^=== (\w+) ===$", dump)
             if names != ["direct", "forced_indirect"]:
                 raise ValueError("missing direct or forced-indirect lowered NIR")
-            path = out / "vector_add.lowered.nir.txt"
+            path = out / f"{fixture}.lowered.nir.txt"
             path.write_text(dump)
             report.update(nir_sha256=digest(path), wave_size_policy="explicit wave32, not RADV selection",
                           checked_variants=names, selected_descriptor_abi_lowering="passed",
@@ -280,14 +288,16 @@ def main():
             check_dump(dump, vector["entry_point"], vector["workgroup_size"])
             ops = ["load_ubo", "load_ssbo", "store_ssbo", "load_push_constant"]
             counts = {op: len(re.findall(rf"@{op}\b", dump)) for op in ops}
-            if not all(counts.values()):
+            expected = {"load_ubo": 2, "load_ssbo": 0, "store_ssbo": 1, "load_push_constant": 4} if fixture == "buffer_fill" else {
+                "load_ubo": 1, "load_ssbo": 2, "store_ssbo": 1, "load_push_constant": 5}
+            if counts != expected:
                 raise ValueError(f"expected explicit buffer/push operations: {counts}")
-            path = out / "vector_add.radv-import.nir.txt"
+            path = out / f"{fixture}.radv-import.nir.txt"
             path.write_text(dump)
             report.update(nir_sha256=digest(path), explicit_io=counts)
         report.update(status="passed", mesa_revision=pin["revision"],
                       helper_source_sha256=digest(helper), validator_args=FLAGS,
-                      fixture="vector_add", helper_sha256=exe_sha,
+                      fixture=fixture, helper_sha256=exe_sha,
                       nir_report_sha256=hashlib.sha256(prior_bytes).hexdigest(),
                       specialized_spirv_sha256=vector["specialized_spirv_sha256"],
                       entry_point=vector["entry_point"], workgroup_size=vector["workgroup_size"])

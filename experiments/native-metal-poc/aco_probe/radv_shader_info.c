@@ -13,6 +13,16 @@
 #include "nir/radv_nir.h"
 #include "radv_descriptor_set.h"
 
+#ifdef STRIX_PROBE_BUFFER_FILL
+static const nir_intrinsic_op buffer_ops[] = {
+   nir_intrinsic_store_ssbo, nir_intrinsic_load_ubo, nir_intrinsic_load_ubo,
+};
+#else
+static const nir_intrinsic_op buffer_ops[] = {
+   nir_intrinsic_load_ssbo, nir_intrinsic_load_ssbo, nir_intrinsic_store_ssbo, nir_intrinsic_load_ubo,
+};
+#endif
+
 static bool
 is_op(nir_scalar s, nir_op op)
 {
@@ -33,7 +43,7 @@ push_dependencies(nir_scalar s, const struct ac_shader_args *args, unsigned dept
    s = nir_scalar_chase_movs(s);
    if (!depth || nir_def_instr(s.def)->type == nir_instr_type_undef)
       return 16;
-   for (unsigned i = 0; i < 4; ++i)
+   for (unsigned i = 0; i < ARRAY_SIZE(buffer_ops); ++i)
       if (is_scalar_arg(s, args->inline_push_consts[i]))
          return 1u << i;
    if (!(is_op(s, nir_op_iadd) || is_op(s, nir_op_ushr) || is_op(s, nir_op_ishl)))
@@ -55,7 +65,7 @@ record_binding(const nir_intrinsic_instr *desc, const struct radv_shader_stage *
    if (!nir_scalar_is_const(offset) || !is_op(base, nir_op_pack_64_2x32_split))
       return -1;
    uint64_t bytes = nir_scalar_as_uint(offset);
-   if (bytes >= 4 * RADV_BUFFER_DESC_SIZE || bytes % RADV_BUFFER_DESC_SIZE)
+   if (bytes >= ARRAY_SIZE(buffer_ops) * RADV_BUFFER_DESC_SIZE || bytes % RADV_BUFFER_DESC_SIZE)
       return -1;
    nir_scalar hi = nir_scalar_chase_alu_src(base, 1);
    if (!nir_scalar_is_const(hi) || nir_scalar_as_uint(hi) != address_hi)
@@ -86,8 +96,12 @@ record_binding(const nir_intrinsic_instr *desc, const struct radv_shader_stage *
 static bool
 check_lowered_io(nir_shader *nir, const struct radv_shader_stage *stage, uint32_t address_hi)
 {
-   unsigned ubo = 0, reads = 0, writes = 0, pointers = 0, records = 0;
+   unsigned pointers = 0, records = 0;
    unsigned inline_seen = 0, bindings_seen = 0;
+#ifdef STRIX_PROBE_BUFFER_FILL
+   const nir_def *fill_value = NULL, *stored_value = NULL, *count_value = NULL;
+   nir_scalar bound = {0};
+#endif
    const struct ac_shader_args *args = &stage->args.ac;
    nir_foreach_block(block, nir_shader_get_entrypoint(nir)) {
       nir_foreach_instr(instr, block) {
@@ -96,9 +110,9 @@ check_lowered_io(nir_shader *nir, const struct radv_shader_stage *stage, uint32_
          const nir_intrinsic_instr *in = nir_instr_as_intrinsic(instr);
          unsigned descriptor_src;
          switch (in->intrinsic) {
-         case nir_intrinsic_load_ubo: ++ubo; descriptor_src = 0; break;
-         case nir_intrinsic_load_ssbo: ++reads; descriptor_src = 0; break;
-         case nir_intrinsic_store_ssbo: ++writes; descriptor_src = 1; break;
+         case nir_intrinsic_load_ubo:
+         case nir_intrinsic_load_ssbo: descriptor_src = 0; break;
+         case nir_intrinsic_store_ssbo: descriptor_src = 1; break;
          case nir_intrinsic_load_global:
             if (nir_intrinsic_access(in) & ACCESS_SMEM_AMD) {
                if (in->def.num_components == 1 && in->def.bit_size == 32)
@@ -121,7 +135,7 @@ check_lowered_io(nir_shader *nir, const struct radv_shader_stage *stage, uint32_
             unsigned index = nir_intrinsic_base(in);
             if (index >= args->arg_count || args->args[index].file != AC_ARG_SGPR)
                return false;
-            for (unsigned i = 0; i < 4; ++i)
+            for (unsigned i = 0; i < ARRAY_SIZE(buffer_ops); ++i)
                if (args->inline_push_consts[i].used && args->inline_push_consts[i].arg_index == index)
                   inline_seen |= 1u << i;
             continue;
@@ -138,29 +152,50 @@ check_lowered_io(nir_shader *nir, const struct radv_shader_stage *stage, uint32_
             return false;
          const int binding = record_binding(desc, stage, address_hi);
          if (binding < 0 || (bindings_seen & (1u << binding)) ||
-             (binding == 3 && in->intrinsic != nir_intrinsic_load_ubo) ||
-             (binding == 2 && in->intrinsic != nir_intrinsic_store_ssbo) ||
-             (binding < 2 && in->intrinsic != nir_intrinsic_load_ssbo) ||
+             in->intrinsic != buffer_ops[binding] ||
              push_dependencies(nir_get_scalar(in->src[descriptor_src + 1].ssa, 0), args, 32) != (1u << binding))
             return false;
          bindings_seen |= 1u << binding;
+#ifdef STRIX_PROBE_BUFFER_FILL
+         if (binding == 1)
+            fill_value = &in->def;
+         if (binding == 2)
+            count_value = &in->def;
+         if (binding == 0) {
+            stored_value = nir_scalar_chase_movs(nir_get_scalar(in->src[0].ssa, 0)).def;
+            nir_cf_node *parent = block->cf_node.parent;
+            if (parent->type != nir_cf_node_if)
+               return false;
+            nir_if *guard = nir_cf_node_as_if(parent);
+            nir_scalar condition = nir_scalar_chase_movs(nir_get_scalar(guard->condition.ssa, 0));
+            if (nir_if_first_then_block(guard) != block || !is_op(condition, nir_op_ult))
+               return false;
+            bound = nir_scalar_chase_alu_src(condition, 1);
+         }
+#endif
       }
    }
-   return ubo == 1 && reads == 2 && writes == 1 && records == 4 && inline_seen == 0xf && bindings_seen == 0xf &&
-          pointers == (stage->info.force_indirect_descriptors ? 4 : 0);
+#ifdef STRIX_PROBE_BUFFER_FILL
+   if (!fill_value || fill_value != stored_value || !count_value || bound.def != count_value)
+      return false;
+#endif
+   const unsigned count = ARRAY_SIZE(buffer_ops), mask = (1u << count) - 1;
+   return records == count && inline_seen == mask && bindings_seen == mask &&
+          pointers == (stage->info.force_indirect_descriptors ? count : 0);
 }
 
 static bool
 lower_abi(nir_shader *nir, const struct radv_compiler_info *compiler, struct radv_shader_stage *stage)
 {
-   const unsigned count = 4;
+   const unsigned count = ARRAY_SIZE(buffer_ops);
    struct radv_descriptor_set_layout *set = calloc(1, sizeof(*set) + count * sizeof(set->binding[0]));
    if (!set)
       return false;
    set->binding_count = count;
    set->size = count * RADV_BUFFER_DESC_SIZE;
    for (unsigned b = 0; b < count; ++b) {
-      set->binding[b].type = b == 3 ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+      set->binding[b].type = buffer_ops[b] == nir_intrinsic_load_ubo ?
+                            VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
       set->binding[b].array_size = 1;
       set->binding[b].offset = b * RADV_BUFFER_DESC_SIZE;
       set->binding[b].size = RADV_BUFFER_DESC_SIZE;

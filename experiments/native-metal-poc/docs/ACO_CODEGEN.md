@@ -94,9 +94,30 @@ report schema 2, links both reports by Mesa revision, parent NIR report and spec
 hash, and records both report hashes. This is consistency, not signing or hardware attestation.
 The 780M translator profile is evidence upstream of this artifact, not a measured gfx1150 profile.
 
-Version 1 deliberately accepts only the authored direct `vector_add`. The 48-byte declared push
+Version 1 accepts an explicit allowlist of authored direct fixtures: `vector_add` and `buffer_fill`.
+For `vector_add`, the 48-byte declared push
 span is distinct from four inline words and six input SGPRs are distinct from five user SGPRs.
 No VA or synthetic address high word, populated descriptor or push bytes, grid dimensions,
 packets or submission state are included. This is an offline compiler artifact, not a runnable
-GPU pipeline. Next: add a second authored compute fixture offline to validate which parts of
-the contract can be generalized without weakening these checks.
+GPU pipeline.
+
+### Second fixture: `buffer_fill`
+
+```sh
+python3 scripts/probe_radv_import.py --nir-run build/nir-v2 --fixture buffer_fill --output build/buffer-fill-import
+python3 scripts/probe_resource_abi.py --fixture buffer_fill --route-a build/route-a-v2 --nir-run build/nir-v2 \
+  --radv-run build/buffer-fill-import --output build/buffer-fill-resources
+python3 scripts/probe_radv_import.py --nir-run build/nir-v2 --fixture buffer_fill --postprocess --output build/buffer-fill-final
+python3 scripts/package_compiler_artifact.py package --compiler build/buffer-fill-final \
+  --resources build/buffer-fill-resources/report.json --output build/buffer-fill-offline-v1
+```
+
+For `buffer_fill`, the lowered SSA checks two UBOs and one SSBO: binding 2 supplies the
+unsigned guard bound, binding 1 supplies the stored value, and the guarded store uses
+binding 0. The gate also checks bind-offset dependencies; it is not a proof of all index
+arithmetic or runtime behavior. Wave32, local size and direct set 0 policy are unchanged.
+The manifest differs in bindings, a 44-byte declared push span, mask `0x700`, four user and
+five total input SGPRs. The matched-NIR result has 140 raw bytes / 120 instruction bytes.
+The same schema verifies both fixtures and rejects mixed IDs or resource reports. Next:
+try the authored threadgroup/barrier case offline and audit which assumptions about LDS
+and wave/group behavior must change before extending the allowlist.

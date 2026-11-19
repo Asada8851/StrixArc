@@ -42,3 +42,11 @@ class CompilerArtifactTests(unittest.TestCase):
         self.manifest["arguments"]["set0_sgpr"] = -1
         with self.assertRaisesRegex(ValueError, "argument layout"):
             validate(self.manifest, self.code, self.listing, {})
+
+    def test_reject_relabeling_vector_add_as_buffer_fill(self):
+        self.manifest["fixture"] = "buffer_fill"
+        with self.assertRaisesRegex(ValueError, "argument layout"):
+            validate(self.manifest, self.code, self.listing, {})
+        self.manifest["arguments"].update(user_sgprs=4, input_sgprs=5, inline_push_mask=0x700)
+        with self.assertRaisesRegex(ValueError, "resource layout"):
+            validate(self.manifest, self.code, self.listing, {})

@@ -112,8 +112,9 @@ The stock `radv_compile_cs` reference now builds and runs offline, with matching
 metadata, different instruction bytes, and validated stock `rsrc1/2/3` fields. A matched-NIR
 probe also validates postprocessed fields on exactly the restricted artifact's code bytes.
 The restricted `vector_add` result now has a closed offline compiler artifact schema and
-packager/verifier. Next: validate generalization on a second authored fixture offline;
-no dispatch/readback has been tested.
+packager/verifier. A second authored fixture, `buffer_fill`, now passes the same offline
+compiler and artifact gates with its own resource contract. Next: exercise a threadgroup
+and barrier fixture offline; no dispatch/readback has been tested.
 
 G0 audit remains preliminary, not a 25–55 hour completed review. No trustworthy complete session
 labor timer was captured; do not fabricate actual engineer-hours or revise the original G0–G8
