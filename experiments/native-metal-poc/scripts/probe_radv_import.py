@@ -21,6 +21,49 @@ RADV_DIR = "src/amd/vulkan/libvulkan_radeon.so.p/"
 INFO_OBJECTS = [RADV_DIR + f + ".c.o" for f in ("radv_shader_info", "radv_shader_args", "radv_pipeline",
                                                 "radv_shader", "nir_radv_nir_lower_io")]
 AMD_COMMON = "src/amd/common/libamd_common.a"
+ABI_OBJECTS = [RADV_DIR + f + ".c.o" for f in ("nir_radv_nir_lower_descriptors", "nir_radv_nir_lower_abi")]
+ACO = "src/amd/compiler/libaco.a"
+
+
+def verify_code(record, out):
+    code = bytes.fromhex(record.pop("machine_code_hex"))
+    length = record["exec_bytes"]
+    if not (0 < length <= len(code) == record["code_dw"] * 4 <= 16384 and length % 4 == 0 and
+            (record["wave_size"], record["symbols"], record["constant_bytes"]) == (32, 0, 0) and
+            (record["user_sgprs"], record["set0_sgpr"], record["inline_push_mask"]) == (5, 0, 0xf00)):
+        raise ValueError("unexpected ACO output or shader argument metadata")
+    # Wrap the raw bytes without assembling instructions: llvm-mc --show-encoding
+    # re-encodes the mnemonic and can canonicalize bits from the original input.
+    with tempfile.TemporaryDirectory(dir=out) as temp:
+        obj = Path(temp) / "decode.o"
+        lines = [".text"] + [".byte " + ",".join(map(str, code[i:i + 4])) for i in range(0, length, 4)]
+        wrapped = command(["llvm-mc", "--filetype=obj", "--triple=amdgcn-amd-amdhsa", "--mcpu=gfx1150",
+                           "-o", obj], stdin_data=("\n".join(lines) + "\n").encode())
+        if wrapped["exit"] != 0 or wrapped.get("output"):
+            raise ValueError(f"LLVM byte wrapper failed: {wrapped}")
+        result = command(["llvm-objdump", "-d", "--mcpu=gfx1150", "--mattr=+wavefrontsize32,-wavefrontsize64", obj])
+        text = result.get("output", "").replace(str(obj), "vector_add.gfx1150 (temporary ELF wrapper)").strip() + "\n"
+    decoded = bytearray()
+    for address, words in re.findall(r"(?m)//[ \t]+([0-9A-Fa-f]+):[ \t]+"
+                                     r"([0-9A-Fa-f]{8}(?:[ \t]+[0-9A-Fa-f]{8})*)"
+                                     r"(?:[ \t]+<[^>]+>)?[ \t]*$", text):
+        if int(address, 16) != len(decoded):
+            raise ValueError("non-contiguous gfx1150 disassembly")
+        for word in words.split():
+            decoded.extend(int(word, 16).to_bytes(4, "little"))
+    if (result["exit"] != 0 or result.get("truncated") or re.search(r"(?im)\b(?:warning|error):", text) or
+            decoded != code[:length] or "<unknown>" in text or not re.search(r"(?m)^\s*s_endpgm\b", text) or
+            len(re.findall(r"(?m)^\s*buffer_load_\w+", text)) != 3 or
+            len(re.findall(r"(?m)^\s*buffer_store_\w+", text)) != 1):
+        raise ValueError(f"gfx1150 disassembly did not validate: {text}")
+    decoder = run_step(["llvm-objdump", "--version"]).splitlines()[1].strip()
+    binary = out / "vector_add.gfx1150.bin"
+    listing = out / "vector_add.gfx1150.s"
+    binary.write_bytes(code)
+    listing.write_text(text)
+    return {**record, "target": "gfx1150", "code_sha256": digest(binary),
+            "exec_sha256": hashlib.sha256(code[:length]).hexdigest(), "disassembly_sha256": digest(listing),
+            "disassembler": decoder}
 
 
 def verify_shader_info(cases):
@@ -75,7 +118,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--nir-run", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
-    parser.add_argument("--shader-info", action="store_true", help="measure actual fixture shader info and argument allocation")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--shader-info", action="store_true", help="measure actual fixture shader info and argument allocation")
+    mode.add_argument("--lower-abi", action="store_true", help="test selected descriptor and ABI lowering passes")
+    mode.add_argument("--aco", action="store_true", help="compile restricted direct vector_add offline")
     args = parser.parse_args()
     out = args.output.resolve()
     try:
@@ -85,8 +131,17 @@ def main():
     report = {"schema": RADV_IMPORT_SCHEMA, "scope": "RADV address formats and selected explicit IO only",
               "status": "failed", "full_radv_lowering": "not_attempted", "native_abi": "not_attempted",
               "gfx1150_codegen": "not_attempted", "hardware_execution": "not_attempted"}
+    lower = args.lower_abi or args.aco
+    extended = args.shader_info or lower
+    objects = INFO_OBJECTS + (ABI_OBJECTS if lower else [])
+    archives = [ACO, AMD_COMMON] if args.aco else [AMD_COMMON]
     if args.shader_info:
         report.update(scope="restricted vector_add shader info and argument allocation", schema=1)
+    if args.lower_abi:
+        report.update(scope="restricted vector_add descriptor and ABI lowering", schema=1)
+    if args.aco:
+        report.update(scope="restricted vector_add direct offline ACO code generation", schema=1,
+                      gfx1150_codegen="failed")
     try:
         pin = json.loads((ROOT / "dependencies.lock.json").read_text())["projects"]["mesa"]
         git = ["git", "-C", ROOT / pin["path"]]
@@ -114,23 +169,40 @@ def main():
             check_assembly(assembly, vector["entry_point"])
             obj, exe = Path(temp) / "probe.o", out / "radv_import"
             helper = ROOT / "aco_probe/radv_import.c"
-            defines = ["-DSTRIX_PROBE_SHADER_INFO"] if args.shader_info else []
+            defines = ["-DSTRIX_PROBE_SHADER_INFO"] if extended else []
             emit([*compile_args, *defines, "-o", obj, "-c", helper])
-            if args.shader_info:
-                emit(["ninja", "-j2", TARGET, *INFO_OBJECTS, AMD_COMMON])
+            if extended:
+                emit(["ninja", "-j2", TARGET, *objects, *archives])
                 info_obj = Path(temp) / "info.o"
                 info_source = ROOT / "aco_probe/radv_shader_info.c"
-                emit([*compile_recipe("radv_shader_info.c", INFO_OBJECTS[0]), "-o", info_obj, "-c", info_source])
+                abi_define = ["-DSTRIX_PROBE_LOWER_ABI"] if lower else []
+                if args.aco:
+                    abi_define += ["-DSTRIX_PROBE_ACO"]
+                emit([*compile_recipe("radv_shader_info.c", INFO_OBJECTS[0]), *abi_define, "-o", info_obj, "-c", info_source])
                 report.update(info_source_sha256=digest(info_source),
-                              mesa_object_sha256={p: digest(MESA_BUILD / p) for p in [*INFO_OBJECTS, AMD_COMMON]})
+                              mesa_object_sha256={p: digest(MESA_BUILD / p) for p in [*objects, *archives]})
                 start = link.index("-Wl,--start-group")
-                emit([link[0], "-Wl,--gc-sections", "-o", exe, obj, info_obj, *INFO_OBJECTS,
-                      *link[4:start + 1], AMD_COMMON, *link[start + 1:]])
+                emit([link[0], "-Wl,--gc-sections", "-o", exe, obj, info_obj, *objects,
+                      *link[4:start + 1], *archives, *link[start + 1:]])
             else:
                 emit([link[0], "-o", exe, obj, *link[4:]])
             exe_sha = digest(exe)
             dump = run_step([exe, local, vector["entry_point"]])
-        if args.shader_info:
+        if args.aco:
+            report.update(aco=verify_code(json.loads(dump), out), gfx1150_codegen="passed",
+                          selected_descriptor_abi_lowering="passed", address32_hi=0,
+                          address32_hi_policy="synthetic, no GPU VA assigned",
+                          wave_size_policy="explicit wave32, not RADV selection")
+        elif args.lower_abi:
+            names = re.findall(r"(?m)^=== (\w+) ===$", dump)
+            if names != ["direct", "forced_indirect"]:
+                raise ValueError("missing direct or forced-indirect lowered NIR")
+            path = out / "vector_add.lowered.nir.txt"
+            path.write_text(dump)
+            report.update(nir_sha256=digest(path), wave_size_policy="explicit wave32, not RADV selection",
+                          checked_variants=names, selected_descriptor_abi_lowering="passed",
+                          address32_hi=0, address32_hi_policy="synthetic, no GPU VA assigned")
+        elif args.shader_info:
             report["cases"] = json.loads(dump)
             verify_shader_info(report["cases"])
             report["wave_size_policy"] = "explicit wave32, not RADV selection"

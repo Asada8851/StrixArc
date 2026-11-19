@@ -90,7 +90,24 @@ Both cases measured set mask `0x1`, push span 48 bytes, inline candidate and all
 user SGPR 0; forced indirect allocates a table pointer there instead. Both put four inline
 dwords in user SGPRs 1–4, for five user SGPRs total. Unlike the synthetic test, the masks
 and flags came from analysis of the authored shader's optimized NIR. This result applies
-only to the specialized input and selected policy. Actual descriptor placement/lowering,
-the final GPU shader ABI, ACO codegen and dispatch remain untested. Next, exercise the pinned
-descriptor and ABI lowering passes with an explicit layout for set 0 and verify that no
-unresolved resource or push intrinsics reach ACO.
+only to the specialized input and selected policy.
+
+## Targeted descriptor and ABI lowering
+
+```sh
+python3 scripts/probe_radv_import.py --nir-run build/nir-v2 --lower-abi --output build/abi-lowering-checked
+```
+
+For this fixture only, the helper gives the original Mesa passes an explicit set-0 layout
+with four 16-byte records (`0/16/32/48`), wave32 and synthetic `address32_hi=0`. It runs
+`radv_nir_lower_descriptors`, `ac_nir_lower_intrinsics_to_args` and `radv_nir_lower_abi`
+on separate direct and forced-indirect clones, folds constants, eliminates dead instructions
+and validates the resulting NIR. No live VA or descriptor memory is assigned.
+
+The SSA gate traces each UBO/SSBO consumer to a scalar-memory descriptor load, checks its
+record offset and direct set pointer or indirect table entry at offset zero, and matches the
+data offset to the corresponding inline push argument. It rejects unresolved Vulkan resource,
+push and workgroup/local ID intrinsics. A deliberately wrong address high word must also
+fail the gate. `load_ubo`, `load_ssbo`, `store_ssbo`, and AMD argument intrinsics are expected
+to remain. This is not full `radv_postprocess_nir`, and not a runnable GPU ABI. Next: check
+remaining ACO prerequisites, including global-access lowering, before the first offline codegen.

@@ -104,9 +104,12 @@ The generic Mesa SPIR-V→NIR frontend preflight now passes on all five authored
 also produced validated explicit I/O for `vector_add`. The logical resource comparison and
 source-level RADV argument audit are in [RESOURCE_ABI](RESOURCE_ABI.md). The real RADV
 argument allocator passes synthetic cases and now also consumes shader info measured from
-the optimized `vector_add` fixture (direct and forced-indirect). Next: verify pinned descriptor
-and ABI lowering with an explicit set-0 layout. Do not send either frontend probe's NIR
-directly to `aco_compile_shader`.
+the optimized `vector_add` fixture (direct and forced-indirect). Selected descriptor/ABI
+lowering with an explicit set-0 layout also passes SSA-level checks for both variants.
+The first restricted direct `vector_add` now produces `gfx1150` bytes via ACO, and LLVM
+independently decodes its complete instruction prefix. See [ACO_CODEGEN](ACO_CODEGEN.md).
+Next: compare against the corresponding pinned RADV compiler output and validate pipeline
+metadata before attempting any live submission; no dispatch/readback has been tested.
 
 G0 audit remains preliminary, not a 25–55 hour completed review. No trustworthy complete session
 labor timer was captured; do not fabricate actual engineer-hours or revise the original G0–G8

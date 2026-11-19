@@ -45,7 +45,7 @@ def normalize_output(value, scratch):
     return value
 
 
-def command(argv, timeout=20, memory_limit=False, cwd=None):
+def command(argv, timeout=20, memory_limit=False, cwd=None, stdin_data=None):
     """Bounded child process group; build/translation output is not a result oracle."""
     env = dict(os.environ)
     env["TMPDIR"] = str(ROOT / "build" / "tmp")
@@ -54,11 +54,15 @@ def command(argv, timeout=20, memory_limit=False, cwd=None):
     def limit():
         # Conservative virtual-address-space bound; not a portable RSS monitor.
         resource.setrlimit(resource.RLIMIT_AS, (500 * 1024 * 1024, 500 * 1024 * 1024))
-    with tempfile.TemporaryFile() as output:
+    with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as input_file:
+        if stdin_data is not None:
+            input_file.write(stdin_data)
+            input_file.seek(0)
         try:
             proc = subprocess.Popen([str(x) for x in argv], stdout=output,
                                     stderr=subprocess.STDOUT, env=env, start_new_session=True,
-                                    preexec_fn=limit if memory_limit else None, cwd=cwd)
+                                    preexec_fn=limit if memory_limit else None, cwd=cwd,
+                                    stdin=input_file if stdin_data is not None else None)
         except (OSError, subprocess.SubprocessError) as exc:
             return {"exit": None, "error": str(exc)}
         try:
