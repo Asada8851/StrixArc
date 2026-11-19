@@ -109,8 +109,9 @@ lowering with an explicit set-0 layout also passes SSA-level checks for both var
 The first restricted direct `vector_add` now produces `gfx1150` bytes via ACO, and LLVM
 independently decodes its complete instruction prefix. See [ACO_CODEGEN](ACO_CODEGEN.md).
 The stock `radv_compile_cs` reference now builds and runs offline, with matching selected ABI
-metadata, different instruction bytes, and validated stock `rsrc1/2/3` fields. Next: isolate
-postprocessing differences on the same lowered NIR; no dispatch/readback has been tested.
+metadata, different instruction bytes, and validated stock `rsrc1/2/3` fields. A matched-NIR
+probe also validates postprocessed fields on exactly the restricted artifact's code bytes.
+Next: define the offline compiler metadata contract; no dispatch/readback has been tested.
 
 G0 audit remains preliminary, not a 25–55 hour completed review. No trustworthy complete session
 labor timer was captured; do not fabricate actual engineer-hours or revise the original G0–G8

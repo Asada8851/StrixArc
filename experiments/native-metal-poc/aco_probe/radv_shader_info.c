@@ -249,25 +249,61 @@ compile_aco(nir_shader *nir, struct radv_shader_stage *stage, const struct radv_
    struct aco_shader_info info = {0};
    radv_aco_convert_shader_info(&info, &stage->info, &stage->args, compiler);
    const struct aco_compiler_options options = {
-      .gfx_level = gfx, .family = CHIP_STRIX1, .compiler_info = compiler->ac,
+      .gfx_level = gfx, .family = compiler->debug.family, .compiler_info = compiler->ac,
       .address32_hi = compiler->hw.address32_hi, .wgp_mode = !info.lds_size,
    };
    struct captured_code result = {0};
    void *ctx = &result;
+#ifdef STRIX_PROBE_POSTPROCESS
+   nir_shader *reference = nir_shader_clone(nir, nir);
+   if (!reference)
+      return false;
+#endif
    aco_compile_shader(&options, &info, 1, &nir, &stage->args.ac, capture_code, &ctx);
    if (result.calls != 1 || !result.code_dw || result.wave_size != 32)
       return false;
    const struct ac_shader_config *c = &result.config;
+#ifdef STRIX_PROBE_POSTPROCESS
+   stage->nir = reference;
+   struct radv_shader_binary *binary = radv_shader_nir_to_asm(compiler, stage, &reference, 1, NULL);
+   if (!binary || binary->type != RADV_BINARY_TYPE_LEGACY) {
+      free(binary);
+      return false;
+   }
+   const struct radv_shader_binary_legacy *bin = (const void *)binary;
+   const struct ac_shader_config post = binary->config;
+   bool identical = bin->code_size == result.code_dw * 4 && bin->exec_size == result.exec_bytes &&
+                    !bin->stats_size && !bin->symbols_size && binary->info.wave_size == result.wave_size &&
+                    !memcmp(bin->data, result.words, bin->code_size);
+   free(binary);
+   if (!identical) {
+      fputs("same-NIR ACO and RADV code differs\n", stderr);
+      return false;
+   }
+   printf("{\"radv_postprocessed\":{\"rsrc1\":%u,\"rsrc2\":%u,\"rsrc3\":%u,\"vgprs\":%u,\"sgprs\":%u,"
+          "\"lds_bytes\":%u,\"scratch_bytes_per_wave\":%u,\"wgp_mode\":%s,\"float_mode\":%u,"
+          "\"mem_ordered\":%u,\"shared_vgprs\":%u,\"instruction_prefetch_distance\":%u},\"same_code\":true,"
+          "\"input_sgprs\":%u,\"input_vgprs\":%u,\"raw_rsrc\":[%u,%u,%u],\"aco\":",
+          post.rsrc1, post.rsrc2, post.rsrc3, post.num_vgprs, post.num_sgprs, post.lds_size,
+          post.scratch_bytes_per_wave, post.wgp_mode ? "true" : "false", post.float_mode, (unsigned)post.mem_ordered,
+          post.num_shared_vgprs, (unsigned)compiler->hw.instr_prefetch_distance,
+          stage->args.ac.num_sgprs_used, stage->args.ac.num_vgprs_used, c->rsrc1, c->rsrc2, c->rsrc3);
+#endif
    printf("{\"wave_size\":%u,\"code_dw\":%u,\"exec_bytes\":%u,\"sgprs\":%u,\"vgprs\":%u,"
           "\"lds_bytes\":%u,\"scratch_bytes_per_wave\":%u,\"wgp_mode\":%s,\"symbols\":0,\"constant_bytes\":0,"
+          "\"float_mode\":%u,\"mem_ordered\":%u,\"shared_vgprs\":%u,"
           "\"user_sgprs\":%u,\"inline_push_mask\":%" PRIu64 ",\"set0_sgpr\":%d,\"machine_code_hex\":\"",
           result.wave_size, result.code_dw, result.exec_bytes, c->num_sgprs, c->num_vgprs, c->lds_size,
-          c->scratch_bytes_per_wave, c->wgp_mode ? "true" : "false", stage->args.num_user_sgprs,
+          c->scratch_bytes_per_wave, c->wgp_mode ? "true" : "false", c->float_mode,
+          (unsigned)c->mem_ordered, c->num_shared_vgprs, stage->args.num_user_sgprs,
           stage->args.ac.inline_push_const_mask, stage->args.user_sgprs_locs.descriptor_sets[0].sgpr_idx);
    for (unsigned i = 0; i < result.code_dw; ++i)
       for (unsigned byte = 0; byte < 4; ++byte)
          printf("%02x", (result.words[i] >> (8 * byte)) & 0xff);
    puts("\"}");
+#ifdef STRIX_PROBE_POSTPROCESS
+   puts("}");
+#endif
    return true;
 }
 #endif
@@ -288,7 +324,7 @@ strix_probe_shader_info(nir_shader *nir)
 #ifdef STRIX_PROBE_ACO
    struct radeon_info gpu = { .family = CHIP_STRIX1, .gfx_level = GFX11_5, .has_graphics = true };
    ac_fill_compiler_info(&gpu, NULL, false);
-   const struct radv_compiler_info compiler = { .ac = &gpu.compiler_info };
+   const struct radv_compiler_info compiler = { .ac = &gpu.compiler_info, .debug.family = CHIP_STRIX1 };
    nir_shader_compiler_options nir_options = {0};
    ac_nir_set_options(compiler.ac, false, &nir_options);
    nir->options = &nir_options;

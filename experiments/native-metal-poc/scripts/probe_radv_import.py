@@ -93,6 +93,19 @@ def check_reference_registers(record, register_types):
     return fields
 
 
+def check_matched_postprocess(result, register_types):
+    raw, post = result["aco"], result["radv_postprocessed"]
+    if result["same_code"] is not True:
+        raise ValueError("postprocess comparison requires identical code and executable size")
+    if (post["sgprs"] != max(raw["sgprs"], result["input_sgprs"] + 5) or
+            post["vgprs"] != max(raw["vgprs"], result["input_vgprs"])):
+        raise ValueError("postprocess register counts disagree with RADV argument floors")
+    for key in ("lds_bytes", "scratch_bytes_per_wave", "wgp_mode", "float_mode", "mem_ordered", "shared_vgprs"):
+        if raw[key] != post[key]:
+            raise ValueError(f"unexpected postprocess change: {key}")
+    return check_reference_registers({**raw, **post}, register_types)
+
+
 def verify_shader_info(cases):
     common = dict(set_mask=1, candidate_push_mask=0xf00, actual_inline_mask=0xf00,
                   push_constant_size=48, wave_size=32, workgroup_size=32, num_user_sgprs=5,
@@ -149,6 +162,7 @@ def main():
     mode.add_argument("--shader-info", action="store_true", help="measure actual fixture shader info and argument allocation")
     mode.add_argument("--lower-abi", action="store_true", help="test selected descriptor and ABI lowering passes")
     mode.add_argument("--aco", action="store_true", help="compile restricted direct vector_add offline")
+    mode.add_argument("--postprocess", action="store_true", help="compare raw ACO and RADV on cloned NIR")
     mode.add_argument("--radv-reference", action="store_true", help="call pinned radv_compile_cs offline")
     args = parser.parse_args()
     out = args.output.resolve()
@@ -159,10 +173,11 @@ def main():
     report = {"schema": RADV_IMPORT_SCHEMA, "scope": "RADV address formats and selected explicit IO only",
               "status": "failed", "full_radv_lowering": "not_attempted", "native_abi": "not_attempted",
               "gfx1150_codegen": "not_attempted", "hardware_execution": "not_attempted"}
-    lower = args.lower_abi or args.aco
+    codegen = args.aco or args.postprocess or args.radv_reference
+    lower = args.lower_abi or args.aco or args.postprocess
     extended = args.shader_info or lower or args.radv_reference
     objects = INFO_OBJECTS + (ABI_OBJECTS if lower or args.radv_reference else [])
-    archives = [ACO, AMD_COMMON] if args.aco or args.radv_reference else [AMD_COMMON]
+    archives = [ACO, AMD_COMMON] if codegen else [AMD_COMMON]
     if args.radv_reference:
         objects += REFERENCE_OBJECTS
         archives += REFERENCE_LIBS
@@ -175,6 +190,8 @@ def main():
                       gfx1150_codegen="failed")
     if args.radv_reference:
         report.update(scope="stock radv_compile_cs with offline target model", schema=1, gfx1150_codegen="failed")
+    if args.postprocess:
+        report.update(scope="same-NIR raw ACO and RADV postprocess comparison", schema=1, gfx1150_codegen="failed")
     try:
         pin = json.loads((ROOT / "dependencies.lock.json").read_text())["projects"]["mesa"]
         git = ["git", "-C", ROOT / pin["path"]]
@@ -211,25 +228,33 @@ def main():
                 info_obj = Path(temp) / "info.o"
                 info_source = ROOT / ("aco_probe/radv_reference.c" if args.radv_reference else "aco_probe/radv_shader_info.c")
                 abi_define = ["-DSTRIX_PROBE_LOWER_ABI"] if lower else []
-                if args.aco:
+                if args.aco or args.postprocess:
                     abi_define += ["-DSTRIX_PROBE_ACO"]
+                if args.postprocess:
+                    abi_define += ["-DSTRIX_PROBE_POSTPROCESS"]
                 emit([*compile_recipe("radv_shader_info.c", INFO_OBJECTS[0]), *abi_define, "-o", info_obj, "-c", info_source])
                 report.update(info_source_sha256=digest(info_source),
                               mesa_object_sha256={p: digest(MESA_BUILD / p) for p in [*objects, *archives]})
                 start = link.index("-Wl,--start-group")
-                extras = ["-lelf"] if args.radv_reference else []
+                extras = ["-lelf"] if args.radv_reference or args.postprocess else []
                 emit([link[0], "-Wl,--gc-sections", "-o", exe, obj, info_obj, *objects,
                       *link[4:start + 1], *archives, *extras, *link[start + 1:]])
             else:
                 emit([link[0], "-o", exe, obj, *link[4:]])
             exe_sha = digest(exe)
             dump = run_step([exe, local, vector["entry_point"]])
-        if args.aco or args.radv_reference:
+        if codegen:
             record = json.loads(dump)
-            if args.radv_reference:
+            if args.radv_reference or args.postprocess:
                 regs = ROOT / pin["path"] / "src/amd/registers/gfx115.json"
-                report.update(register_fields=check_reference_registers(record, json.loads(regs.read_text())["register_types"]),
-                              register_table_sha256=digest(regs))
+                types = json.loads(regs.read_text())["register_types"]
+                report["register_table_sha256"] = digest(regs)
+                if args.postprocess:
+                    report["register_fields"] = check_matched_postprocess(record, types)
+                    report.update({k: v for k, v in record.items() if k != "aco"})
+                    record = record["aco"]
+                else:
+                    report["register_fields"] = check_reference_registers(record, types)
             report.update(aco=verify_code(record, out, reference=args.radv_reference), gfx1150_codegen="passed",
                           selected_descriptor_abi_lowering="passed", address32_hi=0,
                           address32_hi_policy="synthetic, no GPU VA assigned",

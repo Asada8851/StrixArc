@@ -55,5 +55,26 @@ For the **stock result only**, RADV postprocess returns `rsrc1=0x202c0001`,
 user SGPR count 5, TGID X enabled, no scratch or LDS, WGP enabled and prefetch encoding 2.
 This is not postprocessing of the restricted binary and these register words must not be
 copied onto it. Program VA, dispatch dimensions, limits, resource lifetime and execution
-remain unverified. Next: check raw versus RADV postprocessing on the *same lowered NIR*
-before defining an offline launch metadata contract.
+remain unverified.
+
+## Matched-NIR postprocess
+
+```sh
+python3 scripts/probe_radv_import.py --nir-run build/nir-v2 --postprocess \
+  --output build/matched-postprocess-checked
+```
+
+The restricted path clones the final NIR **before** either backend call. Direct
+`aco_compile_shader` captures the raw result; unmodified `radv_shader_nir_to_asm` compiles
+the clone with the same arguments and target model and runs RADV binary postprocessing.
+The helper refuses to compare configurations unless the entire legacy code buffer, executable
+size and wave size agree. Both runs produced 172 raw bytes, 152 executable bytes, identical
+to the earlier restricted artifact. Raw ACO `rsrc` words were all zero; postprocess supplied
+`0x202c0001 / 0x0000008a / 0x00000020`. The six input SGPRs include one system input;
+only five are user SGPRs. Register allocation counts (108/16), LDS, scratch, WGP and the
+observed FP/memory mode fields did not change. Independent decoding checks the postprocessed
+fields against the same pinned register table. Instruction prefetch distance stays synthetic
+zero; no GPU VA, command packets or dispatch state were generated.
+
+Next: define a versioned offline metadata contract that binds the ISA, argument layout and
+postprocessed fields to the same compile, while keeping addresses and submission state out.
