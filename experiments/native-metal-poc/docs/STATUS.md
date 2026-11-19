@@ -116,7 +116,9 @@ packager/verifier. A second authored fixture, `buffer_fill`, now passes the same
 compiler and artifact gates with its own resource contract. `threadgroup_exchange` now
 also passes with explicit LDS and a single-wave barrier. The 64-thread cross-wave fixture
 from `output2` passes offline through ACO and packaging; a hardware `s_barrier` is present
-in the decoded ISA. See [CROSS_WAVE](CROSS_WAVE.md). GPU execution and readback remain untested.
+in the decoded ISA. See [CROSS_WAVE](CROSS_WAVE.md). The [first readback gate](FIRST_READBACK_GATE.md)
+now exercises acceptance/refusal on a CPU oracle and fabricated observations. GPU execution,
+live queue readiness and readback remain untested; no submission adapter is implemented.
 
 G0 audit remains preliminary, not a 25–55 hour completed review. No trustworthy complete session
 labor timer was captured; do not fabricate actual engineer-hours or revise the original G0–G8
