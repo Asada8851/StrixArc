@@ -1,0 +1,311 @@
+{
+  "schema_version": 1,
+  "target": "gfx1150",
+  "mesa_expected_revision": "4fac8318e4a533ea8be4782ba3e0ddb8742b14e6",
+  "host_only": true,
+  "network_downloads_allowed": false,
+  "gates": {
+    "compiler_archives_built": false,
+    "spirv_to_nir_tested": false,
+    "aco_shader_codegen_tested": false,
+    "hardware_execution_tested": false
+  },
+  "scope": "Build existing Mesa compiler archives only; no shader input or device API",
+  "tools": {
+    "meson": {
+      "path": "/usr/bin/meson",
+      "version_probe": {
+        "argv": [
+          "/usr/bin/meson",
+          "--version"
+        ],
+        "cwd": "/home/asada/native_strix/StrixArc/experiments/native-metal-poc",
+        "returncode": 0,
+        "output": "1.12.1\n",
+        "elapsed_seconds": 0.219
+      }
+    },
+    "ninja": {
+      "path": "/usr/bin/ninja",
+      "version_probe": {
+        "argv": [
+          "/usr/bin/ninja",
+          "--version"
+        ],
+        "cwd": "/home/asada/native_strix/StrixArc/experiments/native-metal-poc",
+        "returncode": 0,
+        "output": "1.13.2\n",
+        "elapsed_seconds": 0.003
+      }
+    },
+    "gcc": {
+      "path": "/usr/bin/gcc",
+      "version_probe": {
+        "argv": [
+          "/usr/bin/gcc",
+          "--version"
+        ],
+        "cwd": "/home/asada/native_strix/StrixArc/experiments/native-metal-poc",
+        "returncode": 0,
+        "output": "gcc (GCC) 16.2.1 20260810\nCopyright (C) 2026 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.\n\n",
+        "elapsed_seconds": 0.001
+      }
+    },
+    "g++": {
+      "path": "/usr/bin/g++",
+      "version_probe": {
+        "argv": [
+          "/usr/bin/g++",
+          "--version"
+        ],
+        "cwd": "/home/asada/native_strix/StrixArc/experiments/native-metal-poc",
+        "returncode": 0,
+        "output": "g++ (GCC) 16.2.1 20260810\nCopyright (C) 2026 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.\n\n",
+        "elapsed_seconds": 0.001
+      }
+    },
+    "pkg-config": {
+      "path": "/usr/bin/pkg-config",
+      "version_probe": {
+        "argv": [
+          "/usr/bin/pkg-config",
+          "--version"
+        ],
+        "cwd": "/home/asada/native_strix/StrixArc/experiments/native-metal-poc",
+        "returncode": 0,
+        "output": "3.0.10\n",
+        "elapsed_seconds": 0.001
+      }
+    },
+    "glslangValidator": {
+      "path": "/usr/bin/glslangValidator",
+      "version_probe": {
+        "argv": [
+          "/usr/bin/glslangValidator",
+          "--version"
+        ],
+        "cwd": "/home/asada/native_strix/StrixArc/experiments/native-metal-poc",
+        "returncode": 0,
+        "output": "Glslang Version: 11:16.6.0\nESSL Version: OpenGL ES GLSL 3.20 glslang Khronos. 16.6.0\nGLSL Version: 4.60 glslang Khronos. 16.6.0\nSPIR-V Version 0x00010600, Revision 1\nGLSL.std.450 Version 100, Revision 1\nKhronos Tool ID 8\nSPIR-V Generator Version 11\nGL_KHR_vulkan_glsl version 100\nARB_GL_gl_spirv version 100\n",
+        "elapsed_seconds": 0.005
+      }
+    },
+    "spirv-val": {
+      "path": "/usr/bin/spirv-val",
+      "version_probe": {
+        "argv": [
+          "/usr/bin/spirv-val",
+          "--version"
+        ],
+        "cwd": "/home/asada/native_strix/StrixArc/experiments/native-metal-poc",
+        "returncode": 0,
+        "output": "SPIRV-Tools v2026.4 v2026.4.rc2-0-gef96ed763\nTargets:\n  SPIR-V 1.0\n  SPIR-V 1.1\n  SPIR-V 1.2\n  SPIR-V 1.3\n  SPIR-V 1.4\n  SPIR-V 1.5\n  SPIR-V 1.6\n  SPIR-V 1.2 (under OpenCL 2.2 Full Profile semantics)\n  SPIR-V 1.0 (under Vulkan 1.0 semantics)\n  SPIR-V 1.3 (under Vulkan 1.1 semantics)\n  SPIR-V 1.4 (under Vulkan 1.1 semantics)\n  SPIR-V 1.5 (under Vulkan 1.2 semantics)\n  SPIR-V 1.6 (under Vulkan 1.3 semantics) SPIR-V 1.6 (under Vulkan 1.4 semantics)\n",
+        "elapsed_seconds": 0.002
+      }
+    },
+    "llvm-config": {
+      "path": null
+    },
+    "bison": {
+      "path": "/usr/bin/bison",
+      "version_probe": {
+        "argv": [
+          "/usr/bin/bison",
+          "--version"
+        ],
+        "cwd": "/home/asada/native_strix/StrixArc/experiments/native-metal-poc",
+        "returncode": 0,
+        "output": "bison (GNU Bison) 3.8.2\nWritten by Robert Corbett and Richard Stallman.\n\nCopyright (C) 2021 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.\n",
+        "elapsed_seconds": 0.002
+      }
+    },
+    "flex": {
+      "path": "/usr/bin/flex",
+      "version_probe": {
+        "argv": [
+          "/usr/bin/flex",
+          "--version"
+        ],
+        "cwd": "/home/asada/native_strix/StrixArc/experiments/native-metal-poc",
+        "returncode": 0,
+        "output": "flex 2.6.10\n",
+        "elapsed_seconds": 0.002
+      }
+    }
+  },
+  "python_modules": {
+    "mako": false,
+    "yaml": true,
+    "packaging": true
+  },
+  "pkg_config": {
+    "libdrm": {
+      "argv": [
+        "pkg-config",
+        "--modversion",
+        "libdrm"
+      ],
+      "cwd": "/home/asada/native_strix/StrixArc/experiments/native-metal-poc",
+      "returncode": 0,
+      "output": "2.4.134\n",
+      "elapsed_seconds": 0.001
+    },
+    "libdrm_amdgpu": {
+      "argv": [
+        "pkg-config",
+        "--modversion",
+        "libdrm_amdgpu"
+      ],
+      "cwd": "/home/asada/native_strix/StrixArc/experiments/native-metal-poc",
+      "returncode": 0,
+      "output": "2.4.134\n",
+      "elapsed_seconds": 0.001
+    },
+    "libelf": {
+      "argv": [
+        "pkg-config",
+        "--modversion",
+        "libelf"
+      ],
+      "cwd": "/home/asada/native_strix/StrixArc/experiments/native-metal-poc",
+      "returncode": 0,
+      "output": "0.197\n",
+      "elapsed_seconds": 0.002
+    },
+    "zlib": {
+      "argv": [
+        "pkg-config",
+        "--modversion",
+        "zlib"
+      ],
+      "cwd": "/home/asada/native_strix/StrixArc/experiments/native-metal-poc",
+      "returncode": 0,
+      "output": "1.4\n",
+      "elapsed_seconds": 0.002
+    },
+    "libzstd": {
+      "argv": [
+        "pkg-config",
+        "--modversion",
+        "libzstd"
+      ],
+      "cwd": "/home/asada/native_strix/StrixArc/experiments/native-metal-poc",
+      "returncode": 0,
+      "output": "1.5.7\n",
+      "elapsed_seconds": 0.002
+    },
+    "expat": {
+      "argv": [
+        "pkg-config",
+        "--modversion",
+        "expat"
+      ],
+      "cwd": "/home/asada/native_strix/StrixArc/experiments/native-metal-poc",
+      "returncode": 0,
+      "output": "2.10.0\n",
+      "elapsed_seconds": 0.002
+    }
+  },
+  "commands": [
+    {
+      "argv": [
+        "meson",
+        "setup",
+        "/home/asada/native_strix/StrixArc/experiments/native-metal-poc/build/aco-mesa",
+        "/home/asada/native_strix/StrixArc/experiments/native-metal-poc/third_party/mesa",
+        "--wrap-mode=nofallback",
+        "--buildtype=debugoptimized",
+        "-Dplatforms=[]",
+        "-Dgallium-drivers=[]",
+        "-Dvulkan-drivers=amd",
+        "-Damd-options=[]",
+        "-Dllvm=disabled",
+        "-Dbuild-aco-tests=false",
+        "-Dbuild-tests=false",
+        "-Dglx=disabled",
+        "-Degl=disabled",
+        "-Dgbm=disabled",
+        "-Dopengl=false",
+        "-Dgles1=disabled",
+        "-Dgles2=disabled",
+        "-Dvideo-codecs=[]",
+        "-Dxmlconfig=disabled",
+        "-Dvalgrind=disabled",
+        "-Dlibunwind=disabled",
+        "-Dshader-cache=disabled"
+      ],
+      "cwd": "/home/asada/native_strix/StrixArc/experiments/native-metal-poc",
+      "returncode": 1,
+      "output": "The Meson build system\nVersion: 1.12.1\nSource dir: /home/asada/native_strix/StrixArc/experiments/native-metal-poc/third_party/mesa\nBuild dir: /home/asada/native_strix/StrixArc/experiments/native-metal-poc/build/aco-mesa\nBuild type: native build\nProject name: mesa\nProject version: 27.0.0-devel\nC compiler for the host machine: cc (gcc 16.2.1 \"cc (GCC) 16.2.1 20260810\")\nC linker for the host machine: cc ld.bfd 2.47\nC++ compiler for the host machine: c++ (gcc 16.2.1 \"c++ (GCC) 16.2.1 20260810\")\nC++ linker for the host machine: c++ ld.bfd 2.47\nHost machine cpu family: x86_64\nHost machine cpu: x86_64\nChecking for size of \"void*\" : 8 \nChecking if define \"__ANDROID__\" exists: NO \nChecking if \"-mtls-dialect=gnu2\" runs: YES\nChecking if \"split TLSDESC\" links: YES \nDependency libglvnd for host machine skipped: feature glvnd disabled\nProgram glslangValidator found: YES (/usr/bin/glslangValidator)\nMessage: libdrm 2.4.133 needed because amdgpu has the highest requirement\nFound pkg-config: YES (/usr/bin/pkg-config) 3.0.10\nRun-time dependency libdrm found: YES 2.4.134\nRun-time dependency libdrm_amdgpu found: YES 2.4.134\nDependency libva for host machine skipped: feature gallium-va disabled\nProgram python3.16 found: NO\nProgram python3.15 found: NO\nProgram python3.14 found: YES 3.14.10 3.14.10 (/usr/bin/python3.14)\nProgram python3.13 found: NO\nProgram python3.12 found: NO\nProgram python3.11 found: NO\nProgram python3.10 found: NO\nProgram python3 found: YES 3.14.10 3.14.10 (/usr/bin/python3)\nProgram python found: YES 3.14.10 3.14.10 (/usr/bin/python)\nthird_party/mesa/meson.build:1235: WARNING: Python >= 3.10 found but is missing some required modules:\nthird_party/mesa/meson.build:1237: WARNING: - mako >= 0.8\n\nthird_party/mesa/meson.build:1239:2: ERROR: Problem encountered: Please install the missing modules and try again\n\nA full log can be found at /home/asada/native_strix/StrixArc/experiments/native-metal-poc/build/aco-mesa/meson-logs/meson-log.txt\n",
+      "output_truncated": false,
+      "full_log": "build/aco-configure.full.log",
+      "elapsed_seconds": 1.016
+    }
+  ],
+  "build_targets": [
+    "src/amd/compiler/libaco.a",
+    "src/compiler/spirv/libvtn.a",
+    "src/compiler/nir/libnir.a",
+    "src/amd/common/libamd_common.a"
+  ],
+  "prerequisites": {
+    "python": [
+      "mako>=0.8",
+      "PyYAML",
+      "packaging (or distutils)"
+    ],
+    "build": [
+      "Meson>=1.7.0",
+      "Ninja",
+      "C11/C++17 compiler",
+      "pkg-config",
+      "Python>=3.10"
+    ],
+    "radv_configuration": [
+      "glslangValidator>=12.2",
+      "libdrm/libdrm_amdgpu>=2.4.133 development files",
+      "libelf (used when found; required by some other driver configurations)"
+    ],
+    "upstream_aco_tests_extra": [
+      "LLVM development files/llvm-config",
+      "tools=drm-shim",
+      "build-aco-tests=true (requires RADV and LLVM)"
+    ]
+  },
+  "python": {
+    "executable": "/usr/bin/python3",
+    "version": "3.14.10 (main, Nov  4 2026, 18:21:50) [GCC 16.2.1 20260810]"
+  },
+  "revision_probe": {
+    "argv": [
+      "git",
+      "-C",
+      "/home/asada/native_strix/StrixArc/experiments/native-metal-poc/third_party/mesa",
+      "rev-parse",
+      "HEAD"
+    ],
+    "cwd": "/home/asada/native_strix/StrixArc/experiments/native-metal-poc",
+    "returncode": 0,
+    "output": "4fac8318e4a533ea8be4782ba3e0ddb8742b14e6\n",
+    "elapsed_seconds": 0.001
+  },
+  "mesa_actual_revision": "4fac8318e4a533ea8be4782ba3e0ddb8742b14e6",
+  "source_status_probe": {
+    "argv": [
+      "git",
+      "-C",
+      "/home/asada/native_strix/StrixArc/experiments/native-metal-poc/third_party/mesa",
+      "status",
+      "--porcelain",
+      "--untracked-files=no"
+    ],
+    "cwd": "/home/asada/native_strix/StrixArc/experiments/native-metal-poc",
+    "returncode": 0,
+    "output": "",
+    "elapsed_seconds": 0.005
+  },
+  "status": "blocked_configure",
+  "reason": "Real Meson setup failed; see command output",
+  "elapsed_seconds": 1.269,
+  "decision": "Keep a revision-pinned external host helper boundary. First unblock the Mesa build; then link idep_vtn, idep_nir, idep_aco, AMD common and Mesa util, port/audit the compute-only RADV lowering and ABI contract. Do not use Vulkan device creation."
+}

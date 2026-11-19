@@ -1,0 +1,7 @@
+{
+  "fixtures": [],
+  "reason": "macOS with Xcode Metal tools (xcrun metal/metallib) is required",
+  "schema": 1,
+  "status": "skipped",
+  "target": "gfx1150"
+}

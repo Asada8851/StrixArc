@@ -1,0 +1,19 @@
+test_altered_metallib_provenance_is_rejected (test_offline.LabTests.test_altered_metallib_provenance_is_rejected) ... ok
+test_bad_spirv_headers (test_offline.LabTests.test_bad_spirv_headers) ... ok
+test_fixture_manifest (test_offline.LabTests.test_fixture_manifest) ... ok
+test_metadata_is_not_native_abi (test_offline.LabTests.test_metadata_is_not_native_abi) ... ok
+test_missing_fixtures_skip_is_deterministic (test_offline.LabTests.test_missing_fixtures_skip_is_deterministic) ... ok
+test_missing_validator_never_passes_validation (test_offline.LabTests.test_missing_validator_never_passes_validation) ... ok
+test_non_compute_metadata_refused (test_offline.LabTests.test_non_compute_metadata_refused) ... ok
+test_non_macos_skip_without_running_tools (test_offline.LabTests.test_non_macos_skip_without_running_tools) ... ok
+test_real_spirv_tools_on_self_authored_noop (test_offline.LabTests.test_real_spirv_tools_on_self_authored_noop) ... ok
+test_stale_source_provenance_is_rejected (test_offline.LabTests.test_stale_source_provenance_is_rejected) ... ok
+test_timeout_process (test_offline.LabTests.test_timeout_process) ... ok
+test_translation_timeout_is_failure (test_offline.LabTests.test_translation_timeout_is_failure) ... ok
+test_unproven_metallib_is_rejected (test_offline.LabTests.test_unproven_metallib_is_rejected) ... ok
+test_validator_failure_cannot_be_hidden (test_offline.LabTests.test_validator_failure_cannot_be_hidden) ... ok
+
+----------------------------------------------------------------------
+Ran 14 tests in 0.068s
+
+OK

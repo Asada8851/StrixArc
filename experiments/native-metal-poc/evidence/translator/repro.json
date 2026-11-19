@@ -1,0 +1,20 @@
+{
+  "command": [
+    "cargo",
+    "build",
+    "--release",
+    "--manifest-path",
+    "/home/asada/native_strix/StrixArc/experiments/native-metal-poc/third_party/metal2vulkan/Cargo.toml",
+    "-p",
+    "metal2vulkan",
+    "--features",
+    "cli",
+    "--bin",
+    "metal2vulkan",
+    "--locked",
+    "--offline"
+  ],
+  "exit": 101,
+  "log": "build/translator/build.log",
+  "status": "failed"
+}

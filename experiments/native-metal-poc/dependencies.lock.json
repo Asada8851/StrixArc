@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "target": "gfx1150",
+  "projects": {
+    "StrixArc": {"revision": "14f8265406dbeeb8c7f70b757db9c239db890061", "url": "https://github.com/Asada8851/StrixArc.git", "license": "MIT OR GPL-2.0-only; PolyForm-Noncommercial-1.0.0 in nmplugin/phxaccel", "path": "../.."},
+    "metal2vulkan": {"revision": "d9236a8a11d3b90a1aa27b54e2d74d3891c4d2e5", "url": "https://github.com/steelbrain/metal2vulkan.git", "license": "GPL-2.0-or-later OR LGPL-3.0-or-later", "path": "third_party/metal2vulkan", "version": "0.2.0"},
+    "mesa": {"revision": "4fac8318e4a533ea8be4782ba3e0ddb8742b14e6", "url": "https://github.com/chaotic-cx/mesa-mirror.git", "license": "MIT and per-file permissive licenses", "path": "third_party/mesa", "version": "27.0.0-devel", "role": "experimental compiler snapshot, NOT StrixArc shipping Mesa"},
+    "NullMoth": {"revision": "87e524ab36f12d17c04626d6cf7fc3bde1cc63e4", "url": "https://github.com/nullmoth/nvidia-macos-driver.git", "license": "per-directory: PolyForm-Noncommercial-1.0.0, LGPL-3.0-or-later translator", "path": "../../../references/NullMoth", "role": "reference only"},
+    "Radeonized": {"revision": "e86b986d20fe84224473075ac3e62fb0809b364f", "url": "https://github.com/FranciumOS-org/Radeonized.git", "license": "MIT with root LICENSE exclusions for firmware, Linux reference headers and Lilu; per-file review required", "path": "../../../references/Radeonized", "role": "reference only"},
+    "llvm-project": {"revision": "afecd96b96c1baa78fcea740145c609255f3ad75", "url": "https://github.com/llvm/llvm-project.git", "license": "Apache-2.0 WITH LLVM-exception (check individual files)", "path": "../../../references/llvm-project", "role": "sparse reference only, no built ISA tools"}
+  }
+}

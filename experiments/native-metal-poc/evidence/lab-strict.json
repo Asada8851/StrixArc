@@ -1,0 +1,54 @@
+{
+  "fixtures": [
+    {
+      "metadata": "not_attempted",
+      "name": "vector_add",
+      "reason": "self-authored metallib not generated; run generate on macOS",
+      "source_sha256": "8e79f0d093350c48f9bdbcc3199b93c6977f8eb6f680ebed2910e58baf7eaf9d",
+      "spirv_validation": "not_attempted",
+      "status": "skipped",
+      "translation": "not_attempted"
+    },
+    {
+      "metadata": "not_attempted",
+      "name": "buffer_fill",
+      "reason": "self-authored metallib not generated; run generate on macOS",
+      "source_sha256": "6b1b0ad5b2f56fa8003843731820c1a0d49753e8a1bd32f8a64f5fe1ac9d30e9",
+      "spirv_validation": "not_attempted",
+      "status": "skipped",
+      "translation": "not_attempted"
+    },
+    {
+      "metadata": "not_attempted",
+      "name": "indexed_copy",
+      "reason": "self-authored metallib not generated; run generate on macOS",
+      "source_sha256": "86f68e65ea6e73718539f1eba290429f23edbe50cb2775b440484028572f54a1",
+      "spirv_validation": "not_attempted",
+      "status": "skipped",
+      "translation": "not_attempted"
+    },
+    {
+      "metadata": "not_attempted",
+      "name": "bounds_write",
+      "reason": "self-authored metallib not generated; run generate on macOS",
+      "source_sha256": "9819f200da6b2126609aceb8856783dd23f5aaa1616790cdf22e487d0af91792",
+      "spirv_validation": "not_attempted",
+      "status": "skipped",
+      "translation": "not_attempted"
+    },
+    {
+      "metadata": "not_attempted",
+      "name": "threadgroup_exchange",
+      "reason": "self-authored metallib not generated; run generate on macOS",
+      "source_sha256": "756e14a740422900e55ef27e7ffbf78d9c585aa7c9b80c46925e0ddedfb7e61a",
+      "spirv_validation": "not_attempted",
+      "status": "skipped",
+      "translation": "not_attempted"
+    }
+  ],
+  "gfx1150_codegen": "not_implemented",
+  "hardware_execution": "not_attempted",
+  "schema": 1,
+  "status": "skipped",
+  "target": "gfx1150"
+}

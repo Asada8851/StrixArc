@@ -1,0 +1,5 @@
+/third_party/
+/build/
+/generated/
+__pycache__/
+*.pyc

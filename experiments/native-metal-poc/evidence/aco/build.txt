@@ -1,0 +1,46 @@
+Host-only Mesa compiler build feasibility
+status: blocked_configure
+elapsed_seconds: 1.269
+
+$ meson setup /home/asada/native_strix/StrixArc/experiments/native-metal-poc/build/aco-mesa /home/asada/native_strix/StrixArc/experiments/native-metal-poc/third_party/mesa --wrap-mode=nofallback --buildtype=debugoptimized '-Dplatforms=[]' '-Dgallium-drivers=[]' -Dvulkan-drivers=amd '-Damd-options=[]' -Dllvm=disabled -Dbuild-aco-tests=false -Dbuild-tests=false -Dglx=disabled -Degl=disabled -Dgbm=disabled -Dopengl=false -Dgles1=disabled -Dgles2=disabled '-Dvideo-codecs=[]' -Dxmlconfig=disabled -Dvalgrind=disabled -Dlibunwind=disabled -Dshader-cache=disabled
+returncode=1 elapsed_seconds=1.016
+The Meson build system
+Version: 1.12.1
+Source dir: /home/asada/native_strix/StrixArc/experiments/native-metal-poc/third_party/mesa
+Build dir: /home/asada/native_strix/StrixArc/experiments/native-metal-poc/build/aco-mesa
+Build type: native build
+Project name: mesa
+Project version: 27.0.0-devel
+C compiler for the host machine: cc (gcc 16.2.1 "cc (GCC) 16.2.1 20260810")
+C linker for the host machine: cc ld.bfd 2.47
+C++ compiler for the host machine: c++ (gcc 16.2.1 "c++ (GCC) 16.2.1 20260810")
+C++ linker for the host machine: c++ ld.bfd 2.47
+Host machine cpu family: x86_64
+Host machine cpu: x86_64
+Checking for size of "void*" : 8 
+Checking if define "__ANDROID__" exists: NO 
+Checking if "-mtls-dialect=gnu2" runs: YES
+Checking if "split TLSDESC" links: YES 
+Dependency libglvnd for host machine skipped: feature glvnd disabled
+Program glslangValidator found: YES (/usr/bin/glslangValidator)
+Message: libdrm 2.4.133 needed because amdgpu has the highest requirement
+Found pkg-config: YES (/usr/bin/pkg-config) 3.0.10
+Run-time dependency libdrm found: YES 2.4.134
+Run-time dependency libdrm_amdgpu found: YES 2.4.134
+Dependency libva for host machine skipped: feature gallium-va disabled
+Program python3.16 found: NO
+Program python3.15 found: NO
+Program python3.14 found: YES 3.14.10 3.14.10 (/usr/bin/python3.14)
+Program python3.13 found: NO
+Program python3.12 found: NO
+Program python3.11 found: NO
+Program python3.10 found: NO
+Program python3 found: YES 3.14.10 3.14.10 (/usr/bin/python3)
+Program python found: YES 3.14.10 3.14.10 (/usr/bin/python)
+third_party/mesa/meson.build:1235: WARNING: Python >= 3.10 found but is missing some required modules:
+third_party/mesa/meson.build:1237: WARNING: - mako >= 0.8
+
+third_party/mesa/meson.build:1239:2: ERROR: Problem encountered: Please install the missing modules and try again
+
+A full log can be found at /home/asada/native_strix/StrixArc/experiments/native-metal-poc/build/aco-mesa/meson-logs/meson-log.txt
+

@@ -1,0 +1,67 @@
+Audit observation date: 2026-11-16. Commands run from /home/asada/native_strix/StrixArc using bash.
+No GPU access, installation, kext build or production modification.
+
+$ git status --short --branch
+## experiment/native-metal-offline-g0
+?? experiments/native-metal-poc/
+exit 0 (initial observation; other agents may subsequently change experiment files)
+
+$ git rev-parse HEAD
+14f8265406dbeeb8c7f70b757db9c239db890061
+exit 0
+
+$ git -c http.connectTimeout=5 -c http.lowSpeedLimit=1 -c http.lowSpeedTime=10 ls-remote https://github.com/Asada8851/StrixArc.git HEAD
+14f8265406dbeeb8c7f70b757db9c239db890061	HEAD
+exit 0; tool hard timeout 20000 ms
+
+$ uname -srm
+Linux 7.3.4-arch1-1 x86_64
+exit 0
+
+$ c++ --version
+c++ (GCC) 16.2.1 20260810
+Copyright (C) 2026 Free Software Foundation, Inc.
+This is free software; see the source for copying conditions.  There is NO
+warranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+exit 0
+
+$ c++ -std=c++17 -x c++ -fsyntax-only -I src/phxbringup - <<'CPP'
+#include "PhxNativeABI.h"
+#include <cstddef>
+static_assert(PHXN_UC_TYPE == 0x4E34384Eu && PHXN_ABI_VERSION == 1 && PHXN_ABI_MINOR == 12);
+static_assert(sizeof(phxn_gem_create_in) == 32 && alignof(phxn_gem_create_in) == 8);
+static_assert(sizeof(phxn_gem_va) == 64 && offsetof(phxn_gem_va, va_address) == 16 && offsetof(phxn_gem_va, vm_timeline_point) == 40 && offsetof(phxn_gem_va, input_fence_syncobj_handles) == 56);
+static_assert(sizeof(phxn_ctx) == 16 && offsetof(phxn_ctx, priority) == 12);
+static_assert(sizeof(phxn_cs_ib) == 32 && offsetof(phxn_cs_ib, va_start) == 8 && offsetof(phxn_cs_ib, ib_bytes) == 16 && offsetof(phxn_cs_ib, ring) == 28);
+static_assert(sizeof(phxn_cs_in) == 32 && offsetof(phxn_cs_in, fence_handle) == 16 && offsetof(phxn_cs_in, reserved) == 24);
+static_assert(sizeof(phxn_info) == 192 && offsetof(phxn_info, vram_vis_total) == 32 && offsetof(phxn_info, seq_emitted) == 104 && offsetof(phxn_info, reserved) == 160);
+CPP
+no output; exit 0; syntax-only (no executable/object generated)
+
+$ git -C /home/asada/nativestrix/upstream/NullMoth rev-parse HEAD
+87e524ab36f12d17c04626d6cf7fc3bde1cc63e4
+$ git -C /home/asada/nativestrix/upstream/Radeonized rev-parse HEAD
+e86b986d20fe84224473075ac3e62fb0809b364f
+$ git -C /home/asada/nativestrix/upstream/llvm-project rev-parse HEAD
+afecd96b96c1baa78fcea740145c609255f3ad75
+$ git -C experiments/native-metal-poc/third_party/metal2vulkan rev-parse HEAD
+d9236a8a11d3b90a1aa27b54e2d74d3891c4d2e5
+all exit 0; these are local source references, not checked release-binary provenance
+
+$ git -C /home/asada/nativestrix/upstream/NullMoth status --short --untracked-files=no
+$ git -C /home/asada/nativestrix/upstream/Radeonized status --short --untracked-files=no
+$ git -C /home/asada/nativestrix/upstream/llvm-project status --short --untracked-files=no
+each: no output, exit 0; no tracked changes reported; read-only reference use only
+
+Final host-only document verification (inline Python, no files generated):
+- local Markdown links resolve; code fences balanced; trailing whitespace absent;
+- all 10 normal selector table rows present;
+- parsed 16 literal shape(a, ...) checks from the actual implementation and
+  compared against the documented counts (Hello, WaitSeq, ImportHost and 13 debug
+  handlers; variable/sizeof shapes inspected in source separately).
+Observed stdout:
+PASS: document links, normal selector coverage, fences, whitespace; 16 literal handler shapes agree with source; 268 document lines.
+exit 0
+
+$ git diff --exit-code -- src tools README.md README_RU.md LICENSE LICENSES THIRD_PARTY_NOTICES.md mesa-patches-phoenix
+no output; exit 0 (no tracked production diff in these inspected paths)

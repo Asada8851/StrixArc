@@ -1,0 +1,32 @@
+    Updating crates.io index
+     Locking 51 packages to latest compatible versions
+      Adding base64 v0.22.1 (available: v0.23.1)
+      Adding rusqlite v0.32.1 (available: v0.43.0)
+      Adding syn v2.0.119 (available: v3.0.10)
+ Downloading crates ...
+  Downloaded block-buffer v0.12.1
+  Downloaded cpufeatures v0.3.1
+  Downloaded crypto-common v0.2.2
+  Downloaded cfg-if v1.0.5
+  Downloaded digest v0.11.3
+  Downloaded sha2 v0.11.1
+  Downloaded quote v1.0.47
+  Downloaded itoa v1.0.19
+  Downloaded hybrid-array v0.4.15
+  Downloaded proc-macro2 v1.0.107
+  Downloaded zmij v1.0.23
+  Downloaded unicode-ident v1.0.27
+  Downloaded serde_core v1.0.229
+  Downloaded serde_derive v1.0.229
+  Downloaded memchr v2.8.3
+  Downloaded serde v1.0.229
+  Downloaded typenum v1.20.1
+  Downloaded serde_json v1.0.154
+  Downloaded syn v3.0.10
+error: rustc 1.97.1 is not supported by the following packages:
+  metal2vulkan@0.2.0 requires rustc 1.98
+  metal2vulkan@0.2.0 requires rustc 1.98
+  metal2vulkan@0.2.0 requires rustc 1.98
+  metal2vulkan@0.2.0 requires rustc 1.98
+  metal2vulkan-air@0.2.0 requires rustc 1.98
+

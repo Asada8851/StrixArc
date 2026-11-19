@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "fixtures": [
+    {"name": "vector_add", "source": "vector_add.metal", "entry": "vector_add", "local_size": [32, 1, 1], "cases": [0, 1, 31, 32, 33, 65], "buffers": [{"index": 0, "access": "read", "type": "uint[]"}, {"index": 1, "access": "read", "type": "uint[]"}, {"index": 2, "access": "write", "type": "uint[]"}, {"index": 3, "access": "read", "type": "uint"}]},
+    {"name": "buffer_fill", "source": "buffer_fill.metal", "entry": "buffer_fill", "local_size": [32, 1, 1], "cases": [0, 1, 31, 32, 33, 65], "buffers": [{"index": 0, "access": "write", "type": "uint[]"}, {"index": 1, "access": "read", "type": "uint"}, {"index": 2, "access": "read", "type": "uint"}]},
+    {"name": "indexed_copy", "source": "indexed_copy.metal", "entry": "indexed_copy", "local_size": [32, 1, 1], "cases": [0, 1, 31, 32, 33, 65], "buffers": [{"index": 0, "access": "read", "type": "uint[]"}, {"index": 1, "access": "read", "type": "uint[]"}, {"index": 2, "access": "write", "type": "uint[]"}, {"index": 3, "access": "read", "type": "uint"}]},
+    {"name": "bounds_write", "source": "bounds_write.metal", "entry": "bounds_write", "local_size": [32, 1, 1], "cases": [0, 1, 31, 32, 33, 65], "buffers": [{"index": 0, "access": "write", "type": "uint[]"}, {"index": 1, "access": "read", "type": "uint"}]},
+    {"name": "threadgroup_exchange", "source": "threadgroup_exchange.metal", "entry": "threadgroup_exchange", "local_size": [32, 1, 1], "cases": [32, 64, 96], "experimental_semantics": "threadgroup barrier, full groups only", "buffers": [{"index": 0, "access": "read", "type": "uint[]"}, {"index": 1, "access": "write", "type": "uint[]"}]}
+  ]
+}

@@ -1,0 +1,10 @@
+test_invalid_budget_is_rejected (test_probe.ProbeTests.test_invalid_budget_is_rejected) ... ok
+test_missing_executable_is_reported (test_probe.ProbeTests.test_missing_executable_is_reported) ... ok
+test_nonzero_exit_is_not_success (test_probe.ProbeTests.test_nonzero_exit_is_not_success) ... ok
+test_pin_mismatch_blocks_before_meson (test_probe.ProbeTests.test_pin_mismatch_blocks_before_meson) ... ok
+test_timeout_and_output_bound (test_probe.ProbeTests.test_timeout_and_output_bound) ... ok
+
+----------------------------------------------------------------------
+Ran 5 tests in 0.520s
+
+OK

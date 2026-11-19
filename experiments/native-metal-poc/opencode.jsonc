@@ -1,0 +1,95 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "default_agent": "native-lead",
+  "experimental": {
+    "subagent_depth": 1,
+    "todo": true
+  },
+  "permissions": [
+    {
+      "action": "external_directory",
+      "resource": "*",
+      "effect": "ask"
+    },
+    {
+      "action": "shell",
+      "resource": "*",
+      "effect": "ask"
+    },
+    {
+      "action": "edit",
+      "resource": "*",
+      "effect": "deny"
+    },
+    {
+      "action": "edit",
+      "resource": "*/experiments/native-metal-poc/*",
+      "effect": "ask"
+    },
+    {
+      "action": "edit",
+      "resource": "experiments/native-metal-poc/*",
+      "effect": "ask"
+    },
+    {
+      "action": "shell",
+      "resource": "git push *",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "git reset --hard*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "git clean *",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo *",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "kmutil *",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "kextload *",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "kextunload *",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "nvram *",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "dd *",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "vulkaninfo*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "reboot*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "shutdown*",
+      "effect": "deny"
+    }
+  ]
+}
