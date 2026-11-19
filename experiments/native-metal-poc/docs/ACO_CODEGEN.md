@@ -94,7 +94,8 @@ report schema 2, links both reports by Mesa revision, parent NIR report and spec
 hash, and records both report hashes. This is consistency, not signing or hardware attestation.
 The 780M translator profile is evidence upstream of this artifact, not a measured gfx1150 profile.
 
-Version 1 accepts an explicit allowlist of authored direct fixtures: `vector_add` and `buffer_fill`.
+Version 1 accepts an explicit allowlist of authored direct fixtures: `vector_add`, `buffer_fill`,
+and `threadgroup_exchange`.
 For `vector_add`, the 48-byte declared push
 span is distinct from four inline words and six input SGPRs are distinct from five user SGPRs.
 No VA or synthetic address high word, populated descriptor or push bytes, grid dimensions,
@@ -118,6 +119,25 @@ binding 0. The gate also checks bind-offset dependencies; it is not a proof of a
 arithmetic or runtime behavior. Wave32, local size and direct set 0 policy are unchanged.
 The manifest differs in bindings, a 44-byte declared push span, mask `0x700`, four user and
 five total input SGPRs. The matched-NIR result has 140 raw bytes / 120 instruction bytes.
-The same schema verifies both fixtures and rejects mixed IDs or resource reports. Next:
-try the authored threadgroup/barrier case offline and audit which assumptions about LDS
-and wave/group behavior must change before extending the allowlist.
+The same schema verifies both fixtures and rejects mixed IDs or resource reports.
+
+### LDS fixture: `threadgroup_exchange`
+
+Use the same import, resource, postprocess and package commands as for `buffer_fill`,
+with `--fixture threadgroup_exchange` and fresh output paths. Reference artifacts from this run:
+`build/threadgroup-import`, `build/threadgroup-resources`, `build/threadgroup-isa`, and
+`build/threadgroup-offline-v1`.
+
+The probe keeps explicit shared memory instead of applying the optional subgroup-shuffle
+optimization. It allows the fixture's `SPV_KHR_maximal_reconvergence` extension and requires
+its execution mode. At the NIR boundary it verifies the chain SSBO 0 → shared store →
+workgroup acquire/release barrier → shared load → SSBO 1. The ISA gate checks the order of
+the corresponding memory operations and the wait before the final store. This does not prove
+the shared address arithmetic or GPU behavior. There is no `s_barrier`: the selected 32-thread
+group fits one wave32. This experiment does not cover cross-wave barriers.
+
+Measured: 156 raw bytes / 136 instruction bytes, three user SGPRs, inline mask `0x300`,
+128 bytes of LDS from both the translator metadata and ACO, and WGP disabled. RADV's
+encoded `LDS_SIZE` is `2` (512-byte units after rounding to the allocation granularity),
+not the logical byte count. Matched-NIR raw ACO and RADV produce identical code. The package
+refuses an LDS/WGP policy inconsistent with the fixture; no live launch state is included.

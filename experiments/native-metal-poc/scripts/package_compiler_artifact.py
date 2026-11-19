@@ -12,7 +12,8 @@ from probe_radv_import import check_matched_postprocess, check_reference_registe
 
 KIND = "strixarc.offline-compute-compiler"
 FIXTURES = {"vector_add": (("SSBO", "read"), ("SSBO", "read"), ("SSBO", "write"), ("UBO", "read")),
-            "buffer_fill": (("SSBO", "write"), ("UBO", "read"), ("UBO", "read"))}
+            "buffer_fill": (("SSBO", "write"), ("UBO", "read"), ("UBO", "read")),
+            "threadgroup_exchange": (("SSBO", "read"), ("SSBO", "write"))}
 MANIFEST = "artifact.json"
 CHAIN_KEYS = ("mesa_revision", "nir_report_sha256", "specialized_spirv_sha256")
 
@@ -64,6 +65,9 @@ def validate(manifest, code, listing, register_types):
                       input_sgprs=count + 2, input_vgprs=1, inline_push_mask=((1 << count) - 1) << 8,
                       set0_sgpr=0), "unexpected argument layout")
     require(r == expected_resources(fixture), "unexpected resource layout")
+    lds = 128 if fixture == "threadgroup_exchange" else 0
+    require(c["allocation"]["lds_bytes"] == lds and c["allocation"]["wgp_mode"] is (lds == 0),
+            "unexpected LDS or WGP policy for fixture")
     require(c["raw_rsrc"] == [0, 0, 0] and isinstance(c["radv_rsrc"], list) and len(c["radv_rsrc"]) == 3 and
             all(type(v) is int and 0 <= v <= 0xffffffff for v in c["radv_rsrc"]), "invalid register words")
     require(type(p["exec_bytes"]) is int and 0 < p["exec_bytes"] <= len(code) == p["bytes"] <= 16384 and
@@ -111,6 +115,8 @@ def package(compiler_dir, resource_report, output):
     require(check_matched_postprocess(comp, types) == comp["register_fields"],
             "decoded register fields differ from evidence")
     raw, post = comp["aco"], comp["radv_postprocessed"]
+    require(res.get("static_threadgroup_bytes", 0) == post["lds_bytes"],
+            "translator threadgroup memory differs from compiler LDS allocation")
     code, listing = read_bounded(compiler_dir / code_name, 16384), read_bounded(compiler_dir / listing_name, 65536)
     require(raw["code_dw"] * 4 == len(code) and raw["symbols"] == raw["constant_bytes"] == 0, "unsupported ACO buffer")
     fields = expected_resources(fixture)

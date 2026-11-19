@@ -38,6 +38,12 @@ class CompilerArtifactTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "bytes do not match"):
             validate(self.manifest, b"xxxx", self.listing, {})
 
+    def test_threadgroup_fixture_cannot_claim_zero_lds(self):
+        self.manifest.update(fixture="threadgroup_exchange", resources=expected_resources("threadgroup_exchange"))
+        self.manifest["arguments"].update(user_sgprs=3, input_sgprs=4, inline_push_mask=0x300)
+        with self.assertRaisesRegex(ValueError, "LDS or WGP policy"):
+            validate(self.manifest, self.code, self.listing, {})
+
     def test_reject_wrong_abi_variant(self):
         self.manifest["arguments"]["set0_sgpr"] = -1
         with self.assertRaisesRegex(ValueError, "argument layout"):

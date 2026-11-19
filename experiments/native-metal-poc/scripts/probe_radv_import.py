@@ -35,7 +35,7 @@ REFERENCE_LIBS = ["src/vulkan/runtime/libvulkan_runtime.a", "src/vulkan/runtime/
 
 
 def verify_code(record, out, *, reference=False, fixture="vector_add"):
-    bindings = {"vector_add": 4, "buffer_fill": 3}[fixture]
+    bindings = {"vector_add": 4, "buffer_fill": 3, "threadgroup_exchange": 2}[fixture]
     code = bytes.fromhex(record.pop("machine_code_hex"))
     length = record["exec_bytes"]
     if not (0 < length <= len(code) == record["code_dw"] * 4 <= 16384 and length % 4 == 0 and
@@ -67,6 +67,12 @@ def verify_code(record, out, *, reference=False, fixture="vector_add"):
             len(re.findall(r"(?m)^\s*(?:s_)?buffer_load_\w+", text)) != bindings - 1 or
             len(re.findall(r"(?m)^\s*buffer_store_\w+", text)) != 1):
         raise ValueError(f"gfx1150 disassembly did not validate: {text}")
+    if fixture == "threadgroup_exchange":
+        if (record["lds_bytes"] != 128 or record["wgp_mode"] or
+                not re.search(r"(?ms)^\s*buffer_load_\w+.*?^\s*ds_(?:write|store)_b32\b.*?"
+                              r"^\s*ds_(?:read|load)_b32\b.*?^\s*s_waitcnt[^\n]*lgkmcnt\(0\).*?"
+                              r"^\s*buffer_store_\w+", text)):
+            raise ValueError(f"expected ordered LDS write/read in single-wave ISA: {text}")
     decoder = run_step(["llvm-objdump", "--version"]).splitlines()[1].strip()
     binary = out / f"{fixture}.gfx1150.bin"
     listing = out / f"{fixture}.gfx1150.s"
@@ -86,11 +92,12 @@ def check_reference_registers(record, register_types):
                       for f in desc)
     expected = {"VGPRS": (record["vgprs"] - 1) // 8, "SGPRS": 0, "USER_SGPR": record["user_sgprs"],
                 "WGP_MODE": int(record["wgp_mode"]), "SCRATCH_EN": int(record["scratch_bytes_per_wave"] > 0),
-                "LDS_SIZE": 0, "TRAP_PRESENT": 0, "TGID_X_EN": 1, "TGID_Y_EN": 0, "TGID_Z_EN": 0,
+                "LDS_SIZE": ((record["lds_bytes"] + 1023) // 1024) * 2,
+                "TRAP_PRESENT": 0, "TGID_X_EN": 1, "TGID_Y_EN": 0, "TGID_Z_EN": 0,
                 "TIDIG_COMP_CNT": 0, "TG_SIZE_EN": 0, "FLOAT_MODE": record["float_mode"],
                 "MEM_ORDERED": record["mem_ordered"], "SHARED_VGPR_CNT": record["shared_vgprs"] // 8,
                 "INST_PREF_SIZE": (record["exec_bytes"] + 127) // 128}
-    if record["instruction_prefetch_distance"] != 0 or record["lds_bytes"] != 0 or any(fields[k] != v for k, v in expected.items()):
+    if record["instruction_prefetch_distance"] != 0 or record["lds_bytes"] not in (0, 128) or any(fields[k] != v for k, v in expected.items()):
         raise ValueError(f"unexpected gfx1150 reference configuration: {fields}")
     return fields
 
@@ -119,14 +126,18 @@ def verify_shader_info(cases):
         raise ValueError("fixture shader-info or argument allocation differs from audited expectation")
 
 
-def check_assembly(assembly, entry):
+def check_assembly(assembly, entry, fixture="vector_add"):
+    extensions = ['"SPV_KHR_maximal_reconvergence"'] if fixture == "threadgroup_exchange" else []
     if (re.findall(r"(?m)^\s*OpCapability (.+)$", assembly) != ["Shader"] or
             re.findall(r"(?m)^\s*OpMemoryModel (.+)$", assembly) != ["Logical GLSL450"] or
-            re.search(r"(?m)^\s*OpExtension\b", assembly)):
+            re.findall(r"(?m)^\s*OpExtension (.+)$", assembly) != extensions):
         raise ValueError("unsupported SPIR-V capability, extension or memory model")
     entries = re.findall(r'(?m)^\s*OpEntryPoint\s+(\w+)\s+%\S+\s+"([^"]+)"', assembly)
     if entries != [("GLCompute", entry)]:
         raise ValueError("expected exactly one matching compute entry point")
+    if fixture == "threadgroup_exchange" and not re.search(
+            r"(?m)^\s*OpExecutionMode %\S+ MaximallyReconvergesKHR\s*$", assembly):
+        raise ValueError("expected maximal reconvergence execution mode")
 
 
 def compile_recipe(filename, object_path):
@@ -160,7 +171,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--nir-run", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
-    parser.add_argument("--fixture", choices=("vector_add", "buffer_fill"), default="vector_add")
+    parser.add_argument("--fixture", choices=("vector_add", "buffer_fill", "threadgroup_exchange"), default="vector_add")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--shader-info", action="store_true", help="measure actual fixture shader info and argument allocation")
     mode.add_argument("--lower-abi", action="store_true", help="test selected descriptor and ABI lowering passes")
@@ -169,8 +180,8 @@ def main():
     mode.add_argument("--radv-reference", action="store_true", help="call pinned radv_compile_cs offline")
     args = parser.parse_args()
     fixture = args.fixture
-    if fixture == "buffer_fill" and (args.shader_info or args.radv_reference):
-        parser.error("buffer_fill is not supported by --shader-info or --radv-reference yet")
+    if fixture != "vector_add" and (args.shader_info or args.radv_reference):
+        parser.error(f"{fixture} is not supported by --shader-info or --radv-reference yet")
     out = args.output.resolve()
     try:
         out.mkdir(parents=True, exist_ok=False)
@@ -220,9 +231,9 @@ def main():
             if digest(local) != vector["specialized_spirv_sha256"]:
                 raise ValueError("input changed during copy")
             run_step(["spirv-val", *FLAGS, local])
-            # Shader capability and Logical GLSL450 only; extensions are out of scope.
+            # Shader capability and Logical GLSL450 only; fixture-specific extension allowlist.
             assembly = run_step(["spirv-dis", local])
-            check_assembly(assembly, vector["entry_point"])
+            check_assembly(assembly, vector["entry_point"], fixture)
             obj, exe = Path(temp) / "probe.o", out / "radv_import"
             helper = ROOT / "aco_probe/radv_import.c"
             defines = ["-DSTRIX_PROBE_SHADER_INFO"] if extended else []
@@ -236,6 +247,8 @@ def main():
                 abi_define = ["-DSTRIX_PROBE_LOWER_ABI"] if lower else []
                 if fixture == "buffer_fill":
                     abi_define += ["-DSTRIX_PROBE_BUFFER_FILL"]
+                if fixture == "threadgroup_exchange":
+                    abi_define += ["-DSTRIX_PROBE_THREADGROUP"]
                 if args.aco or args.postprocess:
                     abi_define += ["-DSTRIX_PROBE_ACO"]
                 if args.postprocess:
@@ -288,9 +301,9 @@ def main():
             check_dump(dump, vector["entry_point"], vector["workgroup_size"])
             ops = ["load_ubo", "load_ssbo", "store_ssbo", "load_push_constant"]
             counts = {op: len(re.findall(rf"@{op}\b", dump)) for op in ops}
-            expected = {"load_ubo": 2, "load_ssbo": 0, "store_ssbo": 1, "load_push_constant": 4} if fixture == "buffer_fill" else {
-                "load_ubo": 1, "load_ssbo": 2, "store_ssbo": 1, "load_push_constant": 5}
-            if counts != expected:
+            expected = {"vector_add": (1, 2, 1, 5), "buffer_fill": (2, 0, 1, 4),
+                        "threadgroup_exchange": (0, 1, 1, 3)}[fixture]
+            if tuple(counts.values()) != expected:
                 raise ValueError(f"expected explicit buffer/push operations: {counts}")
             path = out / f"{fixture}.radv-import.nir.txt"
             path.write_text(dump)

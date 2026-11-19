@@ -109,7 +109,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("route-a", "nir-run", "radv-run", "output"):
         parser.add_argument("--" + name, required=True, type=Path)
-    parser.add_argument("--fixture", choices=("vector_add", "buffer_fill"), default="vector_add")
+    parser.add_argument("--fixture", choices=("vector_add", "buffer_fill", "threadgroup_exchange"), default="vector_add")
     args = parser.parse_args()
     try:
         args.output.mkdir(parents=True, exist_ok=False)
@@ -147,8 +147,12 @@ def main():
                 "artifact chain does not match")
         meta = json.loads(meta_path.read_text())
         require(meta["stages"][0]["entry_point"] == radv["entry_point"], "metadata entry point mismatch")
+        lds_bytes = meta["metal_info"]["static_threadgroup_memory_length"]
+        require(lds_bytes == (128 if args.fixture == "threadgroup_exchange" else 0),
+                "unexpected static threadgroup memory length")
         report.update(compare_resources(meta, nir_path.read_text(), fixture),
                       status="passed", schema=2, metadata_sha256=meta_sha, nir_sha256=nir_sha,
+                      static_threadgroup_bytes=lds_bytes,
                       mesa_revision=radv["mesa_revision"], fixture_manifest_sha256=digest(FIXTURE_MANIFEST),
                       nir_report_sha256=radv["nir_report_sha256"],
                       specialized_spirv_sha256=radv["specialized_spirv_sha256"])
