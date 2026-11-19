@@ -12,6 +12,9 @@
 #ifdef STRIX_PROBE_SHADER_INFO
 int strix_probe_shader_info(nir_shader *nir);
 #endif
+#ifdef STRIX_PROBE_RADV_REFERENCE
+int strix_probe_radv_reference(const uint32_t *words, size_t bytes, const char *entry);
+#endif
 
 #ifdef NDEBUG
 #error This probe requires NIR validation in a debug or debugoptimized Mesa build.
@@ -41,6 +44,9 @@ main(int argc, char **argv)
    fclose(file);
    if (!complete || bytes < 20 || bytes % 4 || words[0] != 0x07230203u)
       return 2;
+#ifdef STRIX_PROBE_RADV_REFERENCE
+   return strix_probe_radv_reference(words, bytes, argv[2]);
+#endif
 
    bool rejected = false;
    const struct spirv_capabilities caps = { .Shader = true };

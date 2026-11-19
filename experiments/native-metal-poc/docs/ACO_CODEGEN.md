@@ -29,3 +29,31 @@ ACO config reports 108 SGPRs and 16 VGPRs (allocation fields, not user argument 
 Vulkan loader or ICD dependency; Mesa's build does link libdrm. No Vulkan device or GPU
 execution is used. Neither final dispatch register state nor buffer/readback correctness has
 been established. Do not upload this artifact as a runnable StrixArc pipeline.
+
+## Stock RADV compiler comparison
+
+```sh
+python3 scripts/probe_radv_import.py --nir-run build/nir-v2 --radv-reference --output build/radv-reference-verified
+python3 scripts/compare_radv_reference.py --restricted build/aco-vector-final --reference build/radv-reference-verified
+```
+
+The helper links unmodified `radv_compile_cs` from the pinned Mesa objects, including shared
+compiler-side Vulkan utilities, and stops before `radv_shader_create`. The same specialized
+SPIR-V, set-0 layout, default offline target model and synthetic address high word are used.
+The reference requests wave32 via the RADV stage key. No ICD or loader is a dynamic dependency;
+no device is created. The model deliberately leaves instruction prefetch distance at zero.
+
+The stock path returns 164 raw bytes / 144 instruction bytes versus 172 / 152 for the
+restricted path. Both disassemble completely. The stock listing uses a scalar buffer load for
+`count` and coalesces the first two descriptor loads. This is a compiler difference, not a
+performance or semantic measurement. Both paths agree on the reported five user SGPRs,
+set-0 slot, inline mask, wave size, WGP, allocation counts, LDS and scratch.
+
+For the **stock result only**, RADV postprocess returns `rsrc1=0x202c0001`,
+`rsrc2=0x0000008a`, `rsrc3=0x00000020`. The probe decodes these against the pinned
+`gfx115.json` register schema and checks expected fields including VGPR encoding 1,
+user SGPR count 5, TGID X enabled, no scratch or LDS, WGP enabled and prefetch encoding 2.
+This is not postprocessing of the restricted binary and these register words must not be
+copied onto it. Program VA, dispatch dimensions, limits, resource lifetime and execution
+remain unverified. Next: check raw versus RADV postprocessing on the *same lowered NIR*
+before defining an offline launch metadata contract.

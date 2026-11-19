@@ -23,13 +23,22 @@ INFO_OBJECTS = [RADV_DIR + f + ".c.o" for f in ("radv_shader_info", "radv_shader
 AMD_COMMON = "src/amd/common/libamd_common.a"
 ABI_OBJECTS = [RADV_DIR + f + ".c.o" for f in ("nir_radv_nir_lower_descriptors", "nir_radv_nir_lower_abi")]
 ACO = "src/amd/compiler/libaco.a"
+REFERENCE_OBJECTS = [RADV_DIR + f + ".c.o" for f in (
+    "radv_pipeline_compute", "radv_pipeline_cache", "tools_radv_debug", "nir_radv_nir_opt_tid_function",
+    "nir_radv_nir_lower_fs_intrinsics", "nir_radv_nir_lower_cooperative_matrix", "nir_radv_nir_lower_printf",
+    "nir_radv_nir_lower_vs_inputs", "nir_radv_nir_rt_stage_functions", "nir_radv_nir_lower_immediate_samplers",
+    "nir_radv_nir_lower_intrinsics_early", "nir_radv_nir_lower_ray_queries", "nir_radv_nir_lower_primitive_shading_rate",
+    "tools_radv_debug_nir", "radv_sampler", "nir_radv_nir_rt_common", "nir_radv_nir_rt_traversal_shader",
+)]
+REFERENCE_LIBS = ["src/vulkan/runtime/libvulkan_runtime.a", "src/vulkan/runtime/libvulkan_lite_runtime.a",
+                  "src/vulkan/util/libvulkan_util.a"]
 
 
-def verify_code(record, out):
+def verify_code(record, out, *, reference=False):
     code = bytes.fromhex(record.pop("machine_code_hex"))
     length = record["exec_bytes"]
     if not (0 < length <= len(code) == record["code_dw"] * 4 <= 16384 and length % 4 == 0 and
-            (record["wave_size"], record["symbols"], record["constant_bytes"]) == (32, 0, 0) and
+            (record["wave_size"], record["symbols"], record["constant_bytes"]) == (32, 0, None if reference else 0) and
             (record["user_sgprs"], record["set0_sgpr"], record["inline_push_mask"]) == (5, 0, 0xf00)):
         raise ValueError("unexpected ACO output or shader argument metadata")
     # Wrap the raw bytes without assembling instructions: llvm-mc --show-encoding
@@ -53,7 +62,7 @@ def verify_code(record, out):
             decoded.extend(int(word, 16).to_bytes(4, "little"))
     if (result["exit"] != 0 or result.get("truncated") or re.search(r"(?im)\b(?:warning|error):", text) or
             decoded != code[:length] or "<unknown>" in text or not re.search(r"(?m)^\s*s_endpgm\b", text) or
-            len(re.findall(r"(?m)^\s*buffer_load_\w+", text)) != 3 or
+            len(re.findall(r"(?m)^\s*(?:s_)?buffer_load_\w+", text)) != 3 or
             len(re.findall(r"(?m)^\s*buffer_store_\w+", text)) != 1):
         raise ValueError(f"gfx1150 disassembly did not validate: {text}")
     decoder = run_step(["llvm-objdump", "--version"]).splitlines()[1].strip()
@@ -64,6 +73,24 @@ def verify_code(record, out):
     return {**record, "target": "gfx1150", "code_sha256": digest(binary),
             "exec_sha256": hashlib.sha256(code[:length]).hexdigest(), "disassembly_sha256": digest(listing),
             "disassembler": decoder}
+
+
+def check_reference_registers(record, register_types):
+    fields = {}
+    for i in (1, 2, 3):
+        value = record[f"rsrc{i}"]
+        desc = register_types[f"COMPUTE_PGM_RSRC{i}"]["fields"]
+        fields.update((f["name"], (value >> f["bits"][0]) & ((1 << (f["bits"][1] - f["bits"][0] + 1)) - 1))
+                      for f in desc)
+    expected = {"VGPRS": (record["vgprs"] - 1) // 8, "SGPRS": 0, "USER_SGPR": record["user_sgprs"],
+                "WGP_MODE": int(record["wgp_mode"]), "SCRATCH_EN": int(record["scratch_bytes_per_wave"] > 0),
+                "LDS_SIZE": 0, "TRAP_PRESENT": 0, "TGID_X_EN": 1, "TGID_Y_EN": 0, "TGID_Z_EN": 0,
+                "TIDIG_COMP_CNT": 0, "TG_SIZE_EN": 0, "FLOAT_MODE": record["float_mode"],
+                "MEM_ORDERED": record["mem_ordered"], "SHARED_VGPR_CNT": record["shared_vgprs"] // 8,
+                "INST_PREF_SIZE": (record["exec_bytes"] + 127) // 128}
+    if record["instruction_prefetch_distance"] != 0 or record["lds_bytes"] != 0 or any(fields[k] != v for k, v in expected.items()):
+        raise ValueError(f"unexpected gfx1150 reference configuration: {fields}")
+    return fields
 
 
 def verify_shader_info(cases):
@@ -122,6 +149,7 @@ def main():
     mode.add_argument("--shader-info", action="store_true", help="measure actual fixture shader info and argument allocation")
     mode.add_argument("--lower-abi", action="store_true", help="test selected descriptor and ABI lowering passes")
     mode.add_argument("--aco", action="store_true", help="compile restricted direct vector_add offline")
+    mode.add_argument("--radv-reference", action="store_true", help="call pinned radv_compile_cs offline")
     args = parser.parse_args()
     out = args.output.resolve()
     try:
@@ -132,9 +160,12 @@ def main():
               "status": "failed", "full_radv_lowering": "not_attempted", "native_abi": "not_attempted",
               "gfx1150_codegen": "not_attempted", "hardware_execution": "not_attempted"}
     lower = args.lower_abi or args.aco
-    extended = args.shader_info or lower
-    objects = INFO_OBJECTS + (ABI_OBJECTS if lower else [])
-    archives = [ACO, AMD_COMMON] if args.aco else [AMD_COMMON]
+    extended = args.shader_info or lower or args.radv_reference
+    objects = INFO_OBJECTS + (ABI_OBJECTS if lower or args.radv_reference else [])
+    archives = [ACO, AMD_COMMON] if args.aco or args.radv_reference else [AMD_COMMON]
+    if args.radv_reference:
+        objects += REFERENCE_OBJECTS
+        archives += REFERENCE_LIBS
     if args.shader_info:
         report.update(scope="restricted vector_add shader info and argument allocation", schema=1)
     if args.lower_abi:
@@ -142,6 +173,8 @@ def main():
     if args.aco:
         report.update(scope="restricted vector_add direct offline ACO code generation", schema=1,
                       gfx1150_codegen="failed")
+    if args.radv_reference:
+        report.update(scope="stock radv_compile_cs with offline target model", schema=1, gfx1150_codegen="failed")
     try:
         pin = json.loads((ROOT / "dependencies.lock.json").read_text())["projects"]["mesa"]
         git = ["git", "-C", ROOT / pin["path"]]
@@ -170,11 +203,13 @@ def main():
             obj, exe = Path(temp) / "probe.o", out / "radv_import"
             helper = ROOT / "aco_probe/radv_import.c"
             defines = ["-DSTRIX_PROBE_SHADER_INFO"] if extended else []
+            if args.radv_reference:
+                defines = ["-DSTRIX_PROBE_RADV_REFERENCE"]
             emit([*compile_args, *defines, "-o", obj, "-c", helper])
             if extended:
                 emit(["ninja", "-j2", TARGET, *objects, *archives])
                 info_obj = Path(temp) / "info.o"
-                info_source = ROOT / "aco_probe/radv_shader_info.c"
+                info_source = ROOT / ("aco_probe/radv_reference.c" if args.radv_reference else "aco_probe/radv_shader_info.c")
                 abi_define = ["-DSTRIX_PROBE_LOWER_ABI"] if lower else []
                 if args.aco:
                     abi_define += ["-DSTRIX_PROBE_ACO"]
@@ -182,17 +217,27 @@ def main():
                 report.update(info_source_sha256=digest(info_source),
                               mesa_object_sha256={p: digest(MESA_BUILD / p) for p in [*objects, *archives]})
                 start = link.index("-Wl,--start-group")
+                extras = ["-lelf"] if args.radv_reference else []
                 emit([link[0], "-Wl,--gc-sections", "-o", exe, obj, info_obj, *objects,
-                      *link[4:start + 1], *archives, *link[start + 1:]])
+                      *link[4:start + 1], *archives, *extras, *link[start + 1:]])
             else:
                 emit([link[0], "-o", exe, obj, *link[4:]])
             exe_sha = digest(exe)
             dump = run_step([exe, local, vector["entry_point"]])
-        if args.aco:
-            report.update(aco=verify_code(json.loads(dump), out), gfx1150_codegen="passed",
+        if args.aco or args.radv_reference:
+            record = json.loads(dump)
+            if args.radv_reference:
+                regs = ROOT / pin["path"] / "src/amd/registers/gfx115.json"
+                report.update(register_fields=check_reference_registers(record, json.loads(regs.read_text())["register_types"]),
+                              register_table_sha256=digest(regs))
+            report.update(aco=verify_code(record, out, reference=args.radv_reference), gfx1150_codegen="passed",
                           selected_descriptor_abi_lowering="passed", address32_hi=0,
                           address32_hi_policy="synthetic, no GPU VA assigned",
                           wave_size_policy="explicit wave32, not RADV selection")
+            if args.radv_reference:
+                report.update(full_radv_lowering="passed", configuration="RADV postprocessed, no device or launch",
+                              selected_descriptor_abi_lowering="not_separately_checked",
+                              wave_size_policy="RADV required wave32 stage key")
         elif args.lower_abi:
             names = re.findall(r"(?m)^=== (\w+) ===$", dump)
             if names != ["direct", "forced_indirect"]:
