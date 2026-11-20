@@ -15,15 +15,36 @@ COMPLETED, INCOMPLETE, UNKNOWN = "COMPLETED", "INCOMPLETE", "UNKNOWN"
 
 
 class FakeQueue:
-    """Mirrors one GpuQueue: 64-entry fseq history + one 64-bit fence slot."""
+    """Mirrors one GpuQueue: 64-entry fseq history + one 64-bit fence slot.
 
-    def __init__(self, is_gfx):
+    Optional `fence_ref=[lo, hi]` aliases the fence onto shared storage so two
+    queues observe one fence word; without it the queue owns a private word
+    (default behaviour, unchanged).
+    """
+
+    def __init__(self, is_gfx, fence_ref=None):
         self.ready = False
         self.is_gfx = is_gfx
         self.fseq = [0] * HISTORY_SLOTS
         self.head = self.tail = 0
-        self.fence_lo = self.fence_hi = 0  # two separate 32-bit words (1899-1902)
+        self._fence = fence_ref if fence_ref is not None else [0, 0]  # two separate 32-bit words (1899-1902)
         self.cpu_seeded = False
+
+    @property
+    def fence_lo(self):
+        return self._fence[0]
+
+    @fence_lo.setter
+    def fence_lo(self, value):
+        self._fence[0] = value
+
+    @property
+    def fence_hi(self):
+        return self._fence[1]
+
+    @fence_hi.setter
+    def fence_hi(self, value):
+        self._fence[1] = value
 
 
 class CompletionProvenanceModel:
@@ -290,6 +311,44 @@ class CompletionProvenanceTests(unittest.TestCase):
         self.assertNotEqual(m1.executed, m2.executed)  # hidden truth differs
         self.assertEqual(m1.classify(seq), m2.classify(seq))
         self.assertEqual(m1.classify(seq), COMPLETED)
+
+    def _aliased_model(self):
+        """Model with both queues aliasing one fence word (shared fence_ref)."""
+        m = CompletionProvenanceModel()
+        shared = [0, 0]
+        m.queues = [FakeQueue(False, shared), FakeQueue(True, shared)]
+        return m
+
+    def test_exact_mode_done_cpu_seed_alias(self):
+        """CPU seed (PhxBringup.cpp:1818-1820) via adoptQueue of a second queue
+        sharing one fence word fabricates done for queue 0's pending seq: the
+        driver only range-checks the label (1804-1806) and the exact-mode poll
+        (2019-2021) reads the fence pair (1898-1901) that the adoption just
+        reseeded at gSeq > s, so queue 0 never saw its own work retire."""
+        m = self._aliased_model()
+        m.adopt_queue(0)
+        s = m.gpu_submit(gfx=False)  # lands in queue 0 history, never completed
+        m.gpu_submit(gfx=False)      # advances gSeq past s
+        m.adopt_queue(1)  # later adoption CPU-seeds the shared word at gSeq > s
+        self.assertTrue(m.gpu_seq_done(s))  # driver claims done
+        self.assertNotEqual(m.classify(s), COMPLETED)
+        self.assertEqual(m.classify(s), UNKNOWN)  # fence(s) != s: seeded, not earned
+
+    def test_exact_mode_done_fence_alias(self):
+        """RELEASE_MEM writes the seq into the one fence slot (PhxBringup.cpp:
+        1992-1998); when compute and gfx queues alias that word, gfx completing
+        M > s satisfies s's exact-mode poll (range check 1804-1806, fence read
+        1898-1901, poll 2019-2021) though queue 0's work never ran."""
+        m = self._aliased_model()
+        m.adopt_queue(0)
+        m.adopt_queue(1)
+        s = m.gpu_submit(gfx=False)  # queue 0, never executed
+        self.assertEqual(m.classify(s), INCOMPLETE)  # pending before alias bites
+        later = m.gpu_submit(gfx=True)  # queue 1 label M > s
+        m.gpu_complete(later)  # gfx RELEASE_MEM writes M into the shared word
+        self.assertTrue(m.gpu_seq_done(s))
+        self.assertNotEqual(m.classify(s), COMPLETED)
+        self.assertEqual(m.classify(s), UNKNOWN)  # fence == M != s: not its own
 
 
 if __name__ == "__main__":

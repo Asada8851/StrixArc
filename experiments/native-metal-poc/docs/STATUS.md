@@ -136,3 +136,17 @@ G0 audit remains preliminary, not a 25–55 hour completed review. No trustworth
 labor timer was captured; do not fabricate actual engineer-hours or revise the original G0–G8
 effort ranges from elapsed subprocess timings. This pass provides concrete blockers/evidence,
 not a promise of GPU compatibility or frame-time improvement.
+
+## Состояние на 2026-11-21
+
+Обновление только для документов; код не менялся, коммитов нет, GPU-работы не выполнялось.
+
+1. **Идентичность загруженного kext — `PARTIAL`:** live `ioreg` — `phx-build` = 58, `IOMatchedAtBoot=Yes`; sha256 `04cacc56...` совпадает с артефактом nullarc/EFI-Kexts; listed in `ROUND106_SHA256SUMS`; `source106/PhxBringup.cpp` `034f505e...` и `PhxNativeABI.h` `c2f25e82...` равны аудируемому дереву. Воспроизводимая сборка отсутствует; хеш рантайм-образа независимо не измерен. См. `docs/KEXT_IDENTITY_LEDGER.md`, `evidence/kext-identity-20261121/`.
+2. **Поверхности свидетельств:** `docs/EVIDENCE_SURFACE_58.md`; ни одна поверхность не доказывает завершение конкретной работы; `WAITSEQ` fail-open (L4200-4203), fallback `seq <= gSeq` (L1939), нет token очереди/инкарнации.
+3. **Fault-наблюдения build 58:** `docs/BUILD58_FAULT_EVIDENCE_20261121.md`, `evidence/build58-faults-20261121/`; 403 и 9944 fault, единственная CPG (cid 6) с сигнатурой VMID-0 чтения по VA `0x92b08d5ca000`; gfx `rptr` продвигается при накоплении faults; 0 compute-посылок в обеих сессиях.
+4. **Exact mode** (`state.txt` L7, `wsperf`): 4883 gfx-посылок дожидались, 75 — с fault, 0 — не завершившихся за 20 мс; fault-счётчик читает защёлкнутый глобальный статус post-completion (L1332), который `faultPoll` может сбросить (L1312-1315), поэтому атрибуция ненадёжна в обе стороны; вердикт 20 мс опрашивает `fence(q) >= seq` под `gpuLock` (L2019-2021, L1898-1901); оговорки: CPU-seeded fence (L1818-1820) и aliasing fence-слова (только range check, L1804-1806).
+5. **Adoption:** один adopt на загрузку, эмитируется host-инструментом `tools/phxctl/mesboot.c` (L452-456, L1000-1003) через селектор 112 в `doDbgAdoptQueue` -> `adoptQueue`; `SET_RESOURCES` — первый опрос >500 мс, затем «this boot got through».
+6. **Host-модель:** `tests/test_completion_provenance_model.py` — теперь 13 тестов, включая CPU-seed-alias и fence-alias; свежий прогон 2026-11-21: `python3 -B -m unittest discover -s tests -q` — 80 тестов, OK (exit 0); `python3 -B -m unittest discover -s aco_probe -q` — 5 тестов, OK (exit 0).
+7. **Старые логи:** 15 сессий в `/home/asada/native_strix/nullarc_logs` не атрибутируются build 58; `dmesg.txt` там и в `out4` — короткие фильтрованные выдержки, отсутствие adopt-`IOLog` (L1824) — артефакт захвата.
+
+**Итог:** G3 остаётся **NO-GO** для live native compute dispatch; никаких GPU-работ, submissions, IOKit-вызовов или изменений kext не было.
