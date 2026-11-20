@@ -119,6 +119,18 @@ from `output2` passes offline through ACO and packaging; a hardware `s_barrier` 
 in the decoded ISA. See [CROSS_WAVE](CROSS_WAVE.md). The [first readback gate](FIRST_READBACK_GATE.md)
 now exercises acceptance/refusal on a CPU oracle and fabricated observations. GPU execution,
 live queue readiness and readback remain untested; no submission adapter is implemented.
+The build 58 telemetry review found partial attribution and raw fence observations, but not
+a completion receipt tied to the same queue incarnation. Timeout-safe teardown independently
+remains unproven. Next is design review of a fail-closed transport and in-flight lifetime
+contract, not a native GPU test on build 58. The [offline transport model](TRANSPORT_CONTRACT.md)
+now tests retained ownership through ambiguous publication, timeout, client death and lost
+queue identity. It now also models separate retention budgets and service stop, and records a
+candidate service ownership boundary with imports excluded. The quiescence proof is synthetic;
+no producer or driver implementation exists for this contract. The host-only ordering tests
+now cover 144 mock schedules; the source audit does not establish real IOKit callback ordering
+or service quiescence. The active-wait model separately gates teardown on host callers and
+in-flight GPU work. GPU testing remains blocked on build 58. See [INTERIM_RESULTS](INTERIM_RESULTS.md)
+for the review handoff and open decisions.
 
 G0 audit remains preliminary, not a 25–55 hour completed review. No trustworthy complete session
 labor timer was captured; do not fabricate actual engineer-hours or revise the original G0–G8

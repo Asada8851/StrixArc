@@ -78,3 +78,20 @@ with local changes. This is not a hash of the loaded driver. At inspection, SHA-
   ownership of all in-flight backing independent of client survival. Mock state in
   `scripts/mock_queue_lifetime.py` specifies refusals, not proposed ABI fields or driver code.
   The `independent` input is fabricated, not evidence that build 58 exposes such a signal.
+
+### Existing telemetry is insufficient
+
+The delegated read-only audit found two partial sources in the same build 58 tree:
+
+| Source | Observed limitation |
+|---|---|
+| Submit event (`PhxBringup.cpp:1239–1249,1942–1946,1987–2016`) | Records the queue actually chosen, client/process context and sequence, but is written before notifying the GPU. This is attribution, not completion evidence. |
+| Debug-gated raw VRAM reads (`PhxBringup.cpp:3971–3982`) | May corroborate fence progress, but return raw words without an atomic identity tying them to that work and the same queue adoption. Adoption resets history and seeds the fence from the CPU (`1798–1825`); unchanged storage locations do not identify an adoption. |
+| Fault captures (`1252–1436`) | Historical snapshots, not per-work completion receipts. Some fault diagnostics poll and can clear a hardware latch. |
+
+`mesboot gpustat` is not a passive observer: its implementation changes the GRBM selector
+before reading queue registers (`tools/phxctl/mesboot.c:1056–1066`). It was not run. The audit
+found no saved build 58 capture combining per-work attribution, independent completion, and
+queue-incarnation identity. The historical Vulkan smoke result and synthetic fault fixtures
+do not close this gap. This is a source-based conclusion, not a claim that the hardware fence
+is missing or broken. Even a trustworthy read-only completion interface would not fix teardown.
