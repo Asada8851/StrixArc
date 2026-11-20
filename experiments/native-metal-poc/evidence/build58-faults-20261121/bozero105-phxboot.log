@@ -1,0 +1,400 @@
+armed and released at 04:12:38; agdc 1
+frames copied by SDMA, flipped by the display
+SDMA after a minute: 830 frames; state: on; dropped by the pixel check: 0
+WindowServer pid 156, frames on the panel 831
+VCN up and handed to PhxBringup: video decode for clients
+PhxAMDFB armed for the next boot
+KIQ SET_RESOURCES: this boot got through, it stays on
+composite marks: on (the swap waits for each composite, not WindowServer; sudo rm /Users/Shared/gpu/phxboot-surfmark turns them off for the next boot)
+done 04:14:10
+04:18:58 shutdown: marks cleared
+== 2026-11-15 04:28:20 phxboot
+chip strix-point
+PhxAMDFB on the panel: 1
+KIQ SET_RESOURCES at bring-up: on
+mesboot: strix-point has never been brought up on hardware
+mesboot: strix-point has never been brought up on hardware
+kiq: SET_RESOURCES (queue mask ~0, cleaner shader 0x80025b0000) NOT DONE in 500 ms, rptr 11 of 11
+compute: scratch0=0xdeadbeef (want deadbeef) testbuf=0xfeedf00d (want feedf00d) hqd_active=1 rptr=8
+adopt queue -> kr 0x0
+gfx: scratch1=0xdeadbeef (want deadbeef) testbuf=0x6f7a6f7a (want 6f7a6f7a) rptr=0 rptr_wb=968 grbm=0xa800302c cp_stat=0x00000000
+adopt gfx queue -> kr 0x0
+mesboot: strix-point has never been brought up on hardware
+claim -> kr 0x0
+panel at 120 Hz (done in 1609 ms: link trained (lanes 77 77 align 01), VID_M 00007a99, underflow 0, OTG now 119895 mHz); PhxAMDFB reports 120000 mHz
+armed and released at 04:28:35; agdc 1
+frames copied by SDMA, flipped by the display
+SDMA after a minute: 712 frames; state: on; dropped by the pixel check: 0
+WindowServer pid 156, frames on the panel 713
+VCN up and handed to PhxBringup: video decode for clients
+PhxAMDFB armed for the next boot
+KIQ SET_RESOURCES: this boot got through, it stays on
+composite marks: on (the swap waits for each composite, not WindowServer; sudo rm /Users/Shared/gpu/phxboot-surfmark turns them off for the next boot)
+done 04:30:06
+04:32:44 shutdown: marks cleared
+== 2026-11-15 12:48:05 phxboot
+chip strix-point
+PhxAMDFB on the panel: 1
+KIQ SET_RESOURCES at bring-up: on
+mesboot: strix-point has never been brought up on hardware
+mesboot: strix-point has never been brought up on hardware
+kiq: SET_RESOURCES (queue mask ~0, cleaner shader 0x80025b0000) NOT DONE in 500 ms, rptr 11 of 11
+compute: scratch0=0xdeadbeef (want deadbeef) testbuf=0xfeedf00d (want feedf00d) hqd_active=1 rptr=8
+adopt queue -> kr 0x0
+gfx: scratch1=0xdeadbeef (want deadbeef) testbuf=0x6f7a6f7a (want 6f7a6f7a) rptr=0 rptr_wb=968 grbm=0xa800302c cp_stat=0x00000000
+adopt gfx queue -> kr 0x0
+mesboot: strix-point has never been brought up on hardware
+claim -> kr 0x0
+panel at 120 Hz (done in 1662 ms: link trained (lanes 77 77 align 01), VID_M 00007a99, underflow 0, OTG now 120002 mHz); PhxAMDFB reports 120000 mHz
+armed and released at 12:48:21; agdc 1
+frames copied by SDMA, flipped by the display
+SDMA after a minute: 753 frames; state: on; dropped by the pixel check: 5
+WindowServer pid 156, frames on the panel 758
+VCN up and handed to PhxBringup: video decode for clients
+PhxAMDFB armed for the next boot
+KIQ SET_RESOURCES: this boot got through, it stays on
+composite marks: on (the swap waits for each composite, not WindowServer; sudo rm /Users/Shared/gpu/phxboot-surfmark turns them off for the next boot)
+done 12:49:54
+12:51:45 shutdown: marks cleared
+== 2026-11-15 13:10:37 phxboot
+chip strix-point
+PhxAMDFB on the panel: 1
+KIQ SET_RESOURCES at bring-up: on
+mesboot: strix-point has never been brought up on hardware
+mesboot: strix-point has never been brought up on hardware
+kiq: SET_RESOURCES (queue mask ~0, cleaner shader 0x80025b0000) NOT DONE in 500 ms, rptr 11 of 11
+compute: scratch0=0xdeadbeef (want deadbeef) testbuf=0xfeedf00d (want feedf00d) hqd_active=1 rptr=8
+adopt queue -> kr 0x0
+gfx: scratch1=0xdeadbeef (want deadbeef) testbuf=0x6f7a6f7a (want 6f7a6f7a) rptr=0 rptr_wb=968 grbm=0xa800302c cp_stat=0x00000000
+adopt gfx queue -> kr 0x0
+mesboot: strix-point has never been brought up on hardware
+claim -> kr 0x0
+panel at 120 Hz (done in 1852 ms: link trained (lanes 77 77 align 01), VID_M 00007a99, underflow 0, OTG now 119467 mHz); PhxAMDFB reports 120000 mHz
+armed and released at 13:10:53; agdc 1
+frames copied by SDMA, flipped by the display
+SDMA after a minute: 774 frames; state: on; dropped by the pixel check: 2
+WindowServer pid 156, frames on the panel 781
+VCN up and handed to PhxBringup: video decode for clients
+PhxAMDFB armed for the next boot
+KIQ SET_RESOURCES: this boot got through, it stays on
+composite marks: on (the swap waits for each composite, not WindowServer; sudo rm /Users/Shared/gpu/phxboot-surfmark turns them off for the next boot)
+done 13:12:26
+13:17:44 shutdown: marks cleared
+== 2026-11-15 14:15:44 phxboot
+chip strix-point
+PhxAMDFB on the panel: 1
+KIQ SET_RESOURCES at bring-up: on
+mesboot: strix-point has never been brought up on hardware
+mesboot: strix-point has never been brought up on hardware
+kiq: SET_RESOURCES (queue mask ~0, cleaner shader 0x80025b0000) NOT DONE in 500 ms, rptr 11 of 11
+compute: scratch0=0xdeadbeef (want deadbeef) testbuf=0xfeedf00d (want feedf00d) hqd_active=1 rptr=8
+adopt queue -> kr 0x0
+gfx: scratch1=0xdeadbeef (want deadbeef) testbuf=0x6f7a6f7a (want 6f7a6f7a) rptr=0 rptr_wb=968 grbm=0xa800302c cp_stat=0x00000000
+adopt gfx queue -> kr 0x0
+mesboot: strix-point has never been brought up on hardware
+claim -> kr 0x0
+panel at 120 Hz (done in 1503 ms: link trained (lanes 77 77 align 01), VID_M 00007a99, underflow 0, OTG now 119835 mHz); PhxAMDFB reports 118648 mHz
+armed and released at 14:16:00; agdc 1
+frames copied by SDMA, flipped by the display
+SDMA after a minute: 1603 frames; state: on; dropped by the pixel check: 0
+WindowServer pid 156, frames on the panel 1751
+VCN up and handed to PhxBringup: video decode for clients
+PhxAMDFB armed for the next boot
+KIQ SET_RESOURCES: this boot got through, it stays on
+composite marks: on (the swap waits for each composite, not WindowServer; sudo rm /Users/Shared/gpu/phxboot-surfmark turns them off for the next boot)
+done 14:17:33
+14:20:49 shutdown: marks cleared
+== 2026-11-15 22:38:15 phxboot
+chip strix-point
+PhxAMDFB on the panel: 1
+KIQ SET_RESOURCES at bring-up: on
+mesboot: strix-point has never been brought up on hardware
+mesboot: strix-point has never been brought up on hardware
+kiq: SET_RESOURCES (queue mask ~0, cleaner shader 0x80025b0000) NOT DONE in 500 ms, rptr 11 of 11
+compute: scratch0=0xdeadbeef (want deadbeef) testbuf=0xfeedf00d (want feedf00d) hqd_active=1 rptr=8
+adopt queue -> kr 0x0
+gfx: scratch1=0xdeadbeef (want deadbeef) testbuf=0x6f7a6f7a (want 6f7a6f7a) rptr=0 rptr_wb=968 grbm=0xa800302c cp_stat=0x00000000
+adopt gfx queue -> kr 0x0
+mesboot: strix-point has never been brought up on hardware
+claim -> kr 0x0
+panel at 120 Hz (done in 1660 ms: link trained (lanes 77 77 align 01), VID_M 00007a99, underflow 0, OTG now 119956 mHz); PhxAMDFB reports 120000 mHz
+armed and released at 22:38:30; agdc 1
+frames copied by SDMA, flipped by the display
+SDMA after a minute: 546 frames; state: on; dropped by the pixel check: 0
+WindowServer pid 156, frames on the panel 549
+VCN up and handed to PhxBringup: video decode for clients
+PhxAMDFB armed for the next boot
+KIQ SET_RESOURCES: this boot got through, it stays on
+composite marks: on (the swap waits for each composite, not WindowServer; sudo rm /Users/Shared/gpu/phxboot-surfmark turns them off for the next boot)
+done 22:40:02
+22:43:58 shutdown: marks cleared
+== 2026-11-15 23:06:38 phxboot
+chip strix-point
+PhxAMDFB on the panel: 1
+KIQ SET_RESOURCES at bring-up: on
+mesboot: strix-point has never been brought up on hardware
+mesboot: strix-point has never been brought up on hardware
+kiq: SET_RESOURCES (queue mask ~0, cleaner shader 0x80025b0000) NOT DONE in 500 ms, rptr 11 of 11
+compute: scratch0=0xdeadbeef (want deadbeef) testbuf=0xfeedf00d (want feedf00d) hqd_active=1 rptr=8
+adopt queue -> kr 0x0
+gfx: scratch1=0xdeadbeef (want deadbeef) testbuf=0x6f7a6f7a (want 6f7a6f7a) rptr=0 rptr_wb=968 grbm=0xa800302c cp_stat=0x00000000
+adopt gfx queue -> kr 0x0
+mesboot: strix-point has never been brought up on hardware
+claim -> kr 0x0
+panel at 120 Hz (done in 1561 ms: link trained (lanes 77 77 align 01), VID_M 00007a99, underflow 0, OTG now 119372 mHz); PhxAMDFB reports 120000 mHz
+armed and released at 23:06:53; agdc 1
+frames copied by SDMA, flipped by the display
+SDMA after a minute: 1314 frames; state: on; dropped by the pixel check: 0
+WindowServer pid 156, frames on the panel 1381
+VCN up and handed to PhxBringup: video decode for clients
+PhxAMDFB armed for the next boot
+KIQ SET_RESOURCES: this boot got through, it stays on
+composite marks: on (the swap waits for each composite, not WindowServer; sudo rm /Users/Shared/gpu/phxboot-surfmark turns them off for the next boot)
+done 23:08:26
+23:15:36 shutdown: marks cleared
+== 2026-11-15 23:18:59 phxboot
+chip strix-point
+PhxAMDFB on the panel: 1
+KIQ SET_RESOURCES at bring-up: on
+mesboot: strix-point has never been brought up on hardware
+mesboot: strix-point has never been brought up on hardware
+kiq: SET_RESOURCES (queue mask ~0, cleaner shader 0x80025b0000) NOT DONE in 500 ms, rptr 11 of 11
+compute: scratch0=0xdeadbeef (want deadbeef) testbuf=0xfeedf00d (want feedf00d) hqd_active=1 rptr=8
+adopt queue -> kr 0x0
+gfx: scratch1=0xdeadbeef (want deadbeef) testbuf=0x6f7a6f7a (want 6f7a6f7a) rptr=0 rptr_wb=968 grbm=0xa800302c cp_stat=0x00000000
+adopt gfx queue -> kr 0x0
+mesboot: strix-point has never been brought up on hardware
+claim -> kr 0x0
+panel at 120 Hz (done in 1528 ms: link trained (lanes 77 77 align 01), VID_M 00007a99, underflow 0, OTG now 119908 mHz); PhxAMDFB reports 120000 mHz
+armed and released at 23:19:17; agdc 1
+frames copied by SDMA, flipped by the display
+SDMA after a minute: 3378 frames; state: on; dropped by the pixel check: 0
+WindowServer pid 156, frames on the panel 4904
+VCN up and handed to PhxBringup: video decode for clients
+PhxAMDFB armed for the next boot
+KIQ SET_RESOURCES: this boot got through, it stays on
+composite marks: on (the swap waits for each composite, not WindowServer; sudo rm /Users/Shared/gpu/phxboot-surfmark turns them off for the next boot)
+done 23:20:50
+23:23:36 shutdown: marks cleared
+== 2026-11-15 23:35:19 phxboot
+chip strix-point
+PhxAMDFB on the panel: 1
+KIQ SET_RESOURCES at bring-up: on
+mesboot: strix-point has never been brought up on hardware
+mesboot: strix-point has never been brought up on hardware
+kiq: SET_RESOURCES (queue mask ~0, cleaner shader 0x80025b0000) NOT DONE in 500 ms, rptr 11 of 11
+compute: scratch0=0xdeadbeef (want deadbeef) testbuf=0xfeedf00d (want feedf00d) hqd_active=1 rptr=8
+adopt queue -> kr 0x0
+gfx: scratch1=0xdeadbeef (want deadbeef) testbuf=0x6f7a6f7a (want 6f7a6f7a) rptr=0 rptr_wb=968 grbm=0xa800302c cp_stat=0x00000000
+adopt gfx queue -> kr 0x0
+mesboot: strix-point has never been brought up on hardware
+claim -> kr 0x0
+panel at 120 Hz (done in 1695 ms: link trained (lanes 77 77 align 01), VID_M 00007a99, underflow 0, OTG now 119695 mHz); PhxAMDFB reports 120000 mHz
+armed and released at 23:35:35; agdc 1
+frames copied by SDMA, flipped by the display
+SDMA after a minute: 294 frames; state: on; dropped by the pixel check: 0
+WindowServer pid 156, frames on the panel 295
+VCN up and handed to PhxBringup: video decode for clients
+PhxAMDFB armed for the next boot
+KIQ SET_RESOURCES: this boot got through, it stays on
+composite marks: on (the swap waits for each composite, not WindowServer; sudo rm /Users/Shared/gpu/phxboot-surfmark turns them off for the next boot)
+done 23:37:07
+23:41:57 shutdown: marks cleared
+== 2026-11-17 11:55:38 phxboot
+chip strix-point
+PhxAMDFB on the panel: 1
+KIQ SET_RESOURCES at bring-up: on
+mesboot: strix-point has never been brought up on hardware
+mesboot: strix-point has never been brought up on hardware
+kiq: SET_RESOURCES (queue mask ~0, cleaner shader 0x80025b0000) NOT DONE in 500 ms, rptr 11 of 11
+compute: scratch0=0xdeadbeef (want deadbeef) testbuf=0xfeedf00d (want feedf00d) hqd_active=1 rptr=8
+adopt queue -> kr 0x0
+gfx: scratch1=0xdeadbeef (want deadbeef) testbuf=0x6f7a6f7a (want 6f7a6f7a) rptr=0 rptr_wb=968 grbm=0xa800302c cp_stat=0x00000000
+adopt gfx queue -> kr 0x0
+mesboot: strix-point has never been brought up on hardware
+claim -> kr 0x0
+panel at 120 Hz (done in 1504 ms: link trained (lanes 77 77 align 01), VID_M 00007a99, underflow 0, OTG now 120339 mHz); PhxAMDFB reports 120000 mHz
+armed and released at 11:55:53; agdc 1
+frames copied by SDMA, flipped by the display
+SDMA after a minute: 3714 frames; state: on; dropped by the pixel check: 0
+WindowServer pid 156, frames on the panel 5701
+VCN up and handed to PhxBringup: video decode for clients
+PhxAMDFB armed for the next boot
+KIQ SET_RESOURCES: this boot got through, it stays on
+composite marks: on (the swap waits for each composite, not WindowServer; sudo rm /Users/Shared/gpu/phxboot-surfmark turns them off for the next boot)
+done 11:57:26
+12:55:45 shutdown: marks cleared
+== 2026-11-18 17:13:07 phxboot
+chip strix-point
+PhxAMDFB on the panel: 1
+KIQ SET_RESOURCES at bring-up: on
+mesboot: strix-point has never been brought up on hardware
+mesboot: strix-point has never been brought up on hardware
+kiq: SET_RESOURCES (queue mask ~0, cleaner shader 0x80025b0000) NOT DONE in 500 ms, rptr 11 of 11
+compute: scratch0=0xdeadbeef (want deadbeef) testbuf=0xfeedf00d (want feedf00d) hqd_active=1 rptr=8
+adopt queue -> kr 0x0
+gfx: scratch1=0xdeadbeef (want deadbeef) testbuf=0x6f7a6f7a (want 6f7a6f7a) rptr=0 rptr_wb=968 grbm=0xa800302c cp_stat=0x00000000
+adopt gfx queue -> kr 0x0
+mesboot: strix-point has never been brought up on hardware
+claim -> kr 0x0
+panel at 120 Hz (done in 1629 ms: link trained (lanes 77 77 align 01), VID_M 00007a99, underflow 0, OTG now 120345 mHz); PhxAMDFB reports 120000 mHz
+armed and released at 17:13:22; agdc 1
+frames copied by SDMA, flipped by the display
+17:14:04 shutdown: marks cleared
+== 2026-11-18 17:16:18 phxboot
+chip strix-point
+PhxAMDFB on the panel: 0
+KIQ SET_RESOURCES at bring-up: on
+mesboot: strix-point has never been brought up on hardware
+mesboot: strix-point has never been brought up on hardware
+kiq: SET_RESOURCES (queue mask ~0, cleaner shader 0x80025b0000) NOT DONE in 500 ms, rptr 11 of 11
+compute: scratch0=0xdeadbeef (want deadbeef) testbuf=0xfeedf00d (want feedf00d) hqd_active=1 rptr=8
+adopt queue -> kr 0x0
+gfx: scratch1=0xdeadbeef (want deadbeef) testbuf=0x6f7a6f7a (want 6f7a6f7a) rptr=0 rptr_wb=968 grbm=0xa800302c cp_stat=0x00000000
+adopt gfx queue -> kr 0x0
+mesboot: strix-point has never been brought up on hardware
+claim -> kr 0x0
+Strix Point: Metal for the test tools only (touch /Users/Shared/gpu/phxboot-apps for every app)
+VCN up and handed to PhxBringup: video decode for clients
+PhxAMDFB armed for the next boot
+KIQ SET_RESOURCES: this boot got through, it stays on
+done 17:16:28
+== 2026-11-18 17:22:01 phxboot
+chip strix-point
+PhxAMDFB on the panel: 0
+KIQ SET_RESOURCES at bring-up: on
+mesboot: strix-point has never been brought up on hardware
+mesboot: strix-point has never been brought up on hardware
+kiq: SET_RESOURCES (queue mask ~0, cleaner shader 0x80025b0000) NOT DONE in 500 ms, rptr 11 of 11
+compute: scratch0=0xdeadbeef (want deadbeef) testbuf=0xfeedf00d (want feedf00d) hqd_active=1 rptr=8
+adopt queue -> kr 0x0
+gfx: scratch1=0xdeadbeef (want deadbeef) testbuf=0x6f7a6f7a (want 6f7a6f7a) rptr=0 rptr_wb=968 grbm=0xa800302c cp_stat=0x00000000
+adopt gfx queue -> kr 0x0
+mesboot: strix-point has never been brought up on hardware
+claim -> kr 0x0
+Strix Point: Metal for the test tools only (touch /Users/Shared/gpu/phxboot-apps for every app)
+VCN up and handed to PhxBringup: video decode for clients
+KIQ SET_RESOURCES: this boot got through, it stays on
+done 17:22:10
+== 2026-11-18 17:24:13 phxboot
+chip strix-point
+PhxAMDFB on the panel: 1
+KIQ SET_RESOURCES at bring-up: on
+mesboot: strix-point has never been brought up on hardware
+mesboot: strix-point has never been brought up on hardware
+kiq: SET_RESOURCES (queue mask ~0, cleaner shader 0x80025b0000) NOT DONE in 500 ms, rptr 11 of 11
+compute: scratch0=0xdeadbeef (want deadbeef) testbuf=0xfeedf00d (want feedf00d) hqd_active=1 rptr=8
+adopt queue -> kr 0x0
+gfx: scratch1=0xdeadbeef (want deadbeef) testbuf=0x6f7a6f7a (want 6f7a6f7a) rptr=0 rptr_wb=968 grbm=0xa800302c cp_stat=0x00000000
+adopt gfx queue -> kr 0x0
+mesboot: strix-point has never been brought up on hardware
+claim -> kr 0x0
+panel at 120 Hz (done in 1816 ms: link trained (lanes 77 77 align 01), VID_M 00007a99, underflow 0, OTG now 119559 mHz); PhxAMDFB reports 120000 mHz
+armed and released at 17:24:29; agdc 1
+frames copied by SDMA, flipped by the display
+SDMA after a minute: 2996 frames; state: on; dropped by the pixel check: 0
+WindowServer pid 156, frames on the panel 4175
+VCN up and handed to PhxBringup: video decode for clients
+PhxAMDFB armed for the next boot
+KIQ SET_RESOURCES: this boot got through, it stays on
+composite marks: on (the swap waits for each composite, not WindowServer; sudo rm /Users/Shared/gpu/phxboot-surfmark turns them off for the next boot)
+done 17:26:02
+17:45:11 shutdown: marks cleared
+== 2026-11-19 16:55:46 phxboot
+chip strix-point
+PhxAMDFB on the panel: 1
+KIQ SET_RESOURCES at bring-up: on
+mesboot: strix-point has never been brought up on hardware
+mesboot: strix-point has never been brought up on hardware
+kiq: SET_RESOURCES (queue mask ~0, cleaner shader 0x80025b0000) NOT DONE in 500 ms, rptr 11 of 11
+compute: scratch0=0xdeadbeef (want deadbeef) testbuf=0xfeedf00d (want feedf00d) hqd_active=1 rptr=8
+adopt queue -> kr 0x0
+gfx: scratch1=0xdeadbeef (want deadbeef) testbuf=0x6f7a6f7a (want 6f7a6f7a) rptr=0 rptr_wb=968 grbm=0xa800302c cp_stat=0x00000000
+adopt gfx queue -> kr 0x0
+mesboot: strix-point has never been brought up on hardware
+claim -> kr 0x0
+120 Hz did not come up (rc 4, /Users/Shared/gpu/logs/hz120-boot.txt): back to 60 Hz, 120 Hz at boot off
+armed and released at 16:56:01; agdc 1
+frames copied by SDMA, flipped by the display
+== 2026-11-19 16:57:08 phxboot
+the last boot hung 40 s into WindowServer's watch, the panel at 120 Hz and showing frames (623): not the switch - 120 Hz stays on
+the last boot hung within a minute of turning SDMA copies on: SDMA copies off (/Users/Shared/gpu/phxboot-gpucopy removed)
+the last boot with KIQ SET_RESOURCES did not finish its bring-up and watch: SET_RESOURCES off (/Users/Shared/gpu/phxboot-setres removed)
+chip strix-point
+PhxAMDFB on the panel: 0
+mesboot: strix-point has never been brought up on hardware
+mesboot: strix-point has never been brought up on hardware
+compute: scratch0=0xdeadbeef (want deadbeef) testbuf=0xfeedf00d (want feedf00d) hqd_active=1 rptr=8
+adopt queue -> kr 0x0
+gfx: scratch1=0xdeadbeef (want deadbeef) testbuf=0x6f7a6f7a (want 6f7a6f7a) rptr=0 rptr_wb=968 grbm=0xa800302c cp_stat=0x00000000
+adopt gfx queue -> kr 0x0
+mesboot: strix-point has never been brought up on hardware
+claim -> kr 0x0
+Strix Point: Metal for the test tools only (touch /Users/Shared/gpu/phxboot-apps for every app)
+VCN up and handed to PhxBringup: video decode for clients
+autorestore: back on for the next boot (attempt 1 of 2): hz120 gpucopy 
+PhxAMDFB armed for the next boot
+done 16:57:16
+== 2026-11-19 23:01:28 phxboot
+chip strix-point
+PhxAMDFB on the panel: 1
+mesboot: strix-point has never been brought up on hardware
+mesboot: strix-point has never been brought up on hardware
+compute: scratch0=0xdeadbeef (want deadbeef) testbuf=0xfeedf00d (want feedf00d) hqd_active=1 rptr=8
+adopt queue -> kr 0x0
+gfx: scratch1=0xdeadbeef (want deadbeef) testbuf=0x6f7a6f7a (want 6f7a6f7a) rptr=0 rptr_wb=968 grbm=0xa800302c cp_stat=0x00000000
+adopt gfx queue -> kr 0x0
+mesboot: strix-point has never been brought up on hardware
+claim -> kr 0x0
+panel at 120 Hz (done in 1584 ms: link trained (lanes 77 77 align 01), VID_M 00007a99, underflow 0, OTG now 119603 mHz); PhxAMDFB reports 120000 mHz
+armed and released at 23:01:42; agdc 1
+frames copied by SDMA, flipped by the display
+SDMA after a minute: 3688 frames; state: on; dropped by the pixel check: 0
+WindowServer pid 156, frames on the panel 4883
+autorestore: a good boot, attempts back to 0
+VCN up and handed to PhxBringup: video decode for clients
+PhxAMDFB armed for the next boot
+composite marks: on (the swap waits for each composite, not WindowServer; sudo rm /Users/Shared/gpu/phxboot-surfmark turns them off for the next boot)
+done 23:03:15
+23:06:57 shutdown: marks cleared
+== 2026-11-21 01:34:20 phxboot
+chip strix-point
+PhxAMDFB on the panel: 1
+mesboot: strix-point has never been brought up on hardware
+mesboot: strix-point has never been brought up on hardware
+compute: scratch0=0xdeadbeef (want deadbeef) testbuf=0xfeedf00d (want feedf00d) hqd_active=1 rptr=8
+adopt queue -> kr 0x0
+gfx: scratch1=0xdeadbeef (want deadbeef) testbuf=0x6f7a6f7a (want 6f7a6f7a) rptr=0 rptr_wb=968 grbm=0xa800302c cp_stat=0x00000000
+adopt gfx queue -> kr 0x0
+mesboot: strix-point has never been brought up on hardware
+claim -> kr 0x0
+panel at 120 Hz (done in 1642 ms: link trained (lanes 77 77 align 01), VID_M 00007a99, underflow 0, OTG now 119987 mHz); PhxAMDFB reports 120000 mHz
+armed and released at 01:34:34; agdc 1
+frames copied by SDMA, flipped by the display
+SDMA after a minute: 882 frames; state: on; dropped by the pixel check: 0
+WindowServer pid 156, frames on the panel 1065
+VCN up and handed to PhxBringup: video decode for clients
+PhxAMDFB armed for the next boot
+composite marks: on (the swap waits for each composite, not WindowServer; sudo rm /Users/Shared/gpu/phxboot-surfmark turns them off for the next boot)
+done 01:36:07
+01:40:24 shutdown: marks cleared
+== 2026-11-21 02:06:10 phxboot
+chip strix-point
+PhxAMDFB on the panel: 1
+mesboot: strix-point has never been brought up on hardware
+mesboot: strix-point has never been brought up on hardware
+compute: scratch0=0xdeadbeef (want deadbeef) testbuf=0xfeedf00d (want feedf00d) hqd_active=1 rptr=8
+adopt queue -> kr 0x0
+gfx: scratch1=0xdeadbeef (want deadbeef) testbuf=0x6f7a6f7a (want 6f7a6f7a) rptr=0 rptr_wb=968 grbm=0xa800302c cp_stat=0x00000000
+adopt gfx queue -> kr 0x0
+mesboot: strix-point has never been brought up on hardware
+claim -> kr 0x0
+panel at 120 Hz (done in 1824 ms: link trained (lanes 77 77 align 01), VID_M 00007a99, underflow 0, OTG now 119663 mHz); PhxAMDFB reports 120000 mHz
+armed and released at 02:06:23; agdc 1
+frames copied by SDMA, flipped by the display
+SDMA after a minute: 704 frames; state: on; dropped by the pixel check: 0
+WindowServer pid 156, frames on the panel 704
+VCN up and handed to PhxBringup: video decode for clients
+PhxAMDFB armed for the next boot
+composite marks: on (the swap waits for each composite, not WindowServer; sudo rm /Users/Shared/gpu/phxboot-surfmark turns them off for the next boot)
+done 02:07:53

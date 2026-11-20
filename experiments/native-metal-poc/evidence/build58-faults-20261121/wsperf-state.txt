@@ -1,0 +1,275 @@
+== 2026-11-21 02:15:59 wsperf
+ProductName:		macOS
+ProductVersion:		15.8.1
+BuildVersion:		24H32
+Darwin Egors-MacBook-Pro.local 24.6.0 Darwin Kernel Version 24.6.0: Sun Aug 23 20:30:56 PDT 2026; root:xnu-11417.140.69.712.69~1/RELEASE_X86_64 x86_64
+boot: 2026-11-21 02:05:59 (uptime:  2:15  up 10 mins, 2 users, load averages: 2.41 2.28 1.46)
+boot-args: -v keepsyms=1 debug=0x100 mtkfe=native mtknativeif=1 itlmt_m1=0 itlmt_m2=1 itlmt_m3=1 itlmt_fast=6 phxdebug=1 -phxexperimental amfi=0x80 amfi_get_out_of_my_way=0x1 -amfipassbeta ipc_control_port_options=0 -alcdbg alcid=11
+phxfb-boot: 1
+== /Users/Shared/gpu
+total 248
+drwxr-xr-x  36 root  wheel   1152 Nov 21 02:08 .
+drwxrwxrwt   9 root  wheel    288 Nov  2 01:35 ..
+-rw-r--r--   1 root  wheel     41 Nov 10 20:43 .accel-installed
+-rw-r--r--   1 root  wheel      3 Nov 15 02:41 .hz120-round
+-rw-r--r--   1 root  wheel     41 Nov  1 13:14 .player-installed
+-rw-r--r--   1 root  wheel     41 Nov  6 19:01 .plugin-installed
+-rw-r--r--   1 root  wheel     41 Nov  1 13:14 .radv-installed
+-rw-r--r--   1 root  wheel      3 Nov  2 01:35 .restore-round
+-rw-r--r--   1 root  wheel      3 Nov 15 02:41 .setres-round
+-rw-r--r--   1 root  wheel      3 Nov 15 02:41 .surfmark-round
+-rw-r--r--   1 root  wheel      3 Nov 15 02:41 .vcnboot-round
+-rw-r--r--   1 root  wheel     11 Nov 19 16:57 autorestore.at.gpucopy
+-rw-r--r--   1 root  wheel     11 Nov 19 16:57 autorestore.at.hz120
+-rw-r--r--   1 root  wheel     11 Nov  6 01:43 autorestore.at.vcn
+-rw-r--r--   1 root  wheel      2 Nov 19 23:03 autorestore.count
+-rw-r--r--   1 root  wheel   3307 Nov 21 02:06 bringup.log
+-rwxr-xr-x   1 root  wheel   9271 Nov 19 18:44 bringup5.sh
+drwxr-xr-x   4 root  wheel    128 Nov  1 13:14 ffmpeg
+-rwxr-xr-x   1 root  wheel   1318 Nov 19 18:44 full.sh
+drwxr-xr-x  12 root  wheel    384 Nov 19 18:44 fw
+-rw-r--r--   1 root  wheel   2715 Nov 21 02:06 fwaddr.log
+-rw-r--r--   1 root  wheel    708 Oct 27 00:51 hz60.base
+drwxr-xr-x  10 root  wheel    320 Nov 21 02:08 logs
+drwxr-xr-x   3 root  wheel     96 Nov 19 18:44 metal
+-rwxr-xr-x   1 root  wheel   9635 Nov 19 18:44 nullarc_logs.sh
+-rw-r--r--   1 root  wheel      0 Nov 19 16:57 phxboot-120
+-rw-r--r--   1 root  wheel      0 Nov  2 01:35 phxboot-autorestore
+-rw-r--r--   1 root  wheel      0 Nov 19 16:57 phxboot-gpucopy
+-rw-r--r--   1 root  wheel      0 Nov 19 18:44 phxboot-m2
+-rw-r--r--   1 root  wheel      0 Nov 15 02:41 phxboot-surfmark
+-rw-r--r--   1 root  wheel      0 Nov 15 02:41 phxboot-vcn
+-rwxr-xr-x   1 root  wheel  21390 Nov 19 18:44 phxboot.sh
+drwxr-xr-x   5 root  wheel    160 Nov 19 18:44 phxctl
+-rw-r--r--   1 root  wheel     11 Nov 19 16:55 setres.boot
+-rw-r--r--   1 root  wheel      0 Nov 21 02:07 surfmark.pending
+-rw-r--r--   1 root  wheel     46 Nov 21 02:06 tmr.txt
+== kexts
+   57    8 0xffffff8004011000 0x31000    0x31000    as.vit9696.Lilu (1.7.2) C2A303B8-6D22-3163-A905-5DB8E340D285 <9 7 6 3 2 1>
+   92    0 0xffffff8004398000 0x2f000    0x2f000    org.drip.PhxBringup (1.0.0) 826DC33D-107E-303F-823D-9C2305ED2FD7 <18 9 7 6 3 1>
+  139    0 0xffffff7f97174000 0x1bff8    0x1bff8    com.luuumi.PhxAccel (0.1) DA8AF223-D716-3344-A7D0-3CB00B838149 <138 135 134 99 18 7 6 3 1>
+   92    0 0xffffff8004398000 0x2f000    0x2f000    org.drip.PhxBringup (1.0.0) 826DC33D-107E-303F-823D-9C2305ED2FD7 <18 9 7 6 3 1>
+  139    0 0xffffff7f97174000 0x1bff8    0x1bff8    com.luuumi.PhxAccel (0.1) DA8AF223-D716-3344-A7D0-3CB00B838149 <138 135 134 99 18 7 6 3 1>
+== PhxBringup
++-o PhxBringup  <class PhxBringup, id 0x100000308, registered, matched, active, busy 0 (18 ms), retain 24>
+      "phx-msr-tom" = 2147483648
+      "phx-msr-tom2" = 36507222016
+      "phx-fb-mc-base" = 549755813888
+      "phx-chip" = "strix-point"
+      "phx-fb-phys" = 32212254720
+      "phx-msr-mtrr-deftype" = 3072
+      "phx-hdp-flush-src" = "direct"
+      "phx-pci-cmd-before" = 6
+      "phx-scanout-copy" = "sdma"
+      "phx-msr-syscfg" = 7602176
+      "phx-msr-pat" = 1971450118865158
+      "phx-stage" = "E3"
+      "phx-fb-aper-len" = 268435456
+      "phx-debug" = Yes
+      "phx-msr-mtrr-var" = <050000ff00000000000800ffffff000005000000fd000000000800fcffff0000060000000000000000080080ffff00000000007c00000000000800fcffff000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000>
+      "phx-fb-aper-phys" = 37312528384
+      "phx-vcn" = 1
+      "phx-build" = 58
+      "phx-pci-cmd-after" = 6
+      "phx-fb-size" = 4294967296
+      "phx-hdp-flush-dword" = 3607
+== display
+    | |   |   | | |       "DisplayProductID" = 1815
+    | |   |   | | |       "DisplaySerialNumber" = 0
+    | |   |   | | |       "DisplayVendorID" = 1970170734
+          Resolution: 3072 x 1920
+          UI Looks like: 3072 x 1920 @ 120.00Hz
+          Main Display: Yes
+== framebuffer
++-o PhxAMDFB  <class PhxAMDFB, id 0x100000480, registered, matched, active, busy 0 (12127 ms), retain 22>
+  +-o AppleMCCSControlModule  <class AppleMCCSControlModule, id 0x100000490, registered, matched, active, busy 0 (3 ms), retain 7>
+  | +-o AppleMCCSParameterHandler  <class AppleMCCSParameterHandler, id 0x100000493, registered, matched, active, busy 0 (0 ms), retain 5>
+  +-o AppleUpstreamUserClientDriver  <class AppleUpstreamUserClientDriver, id 0x100000491, registered, matched, active, busy 0 (0 ms), retain 5>
+  +-o AGPM  <class AGPM, id 0x1000004ec, registered, matched, active, busy 0 (0 ms), retain 9>
+  | +-o AGPMClient  <class AGPMClient, id 0x10000078a, !registered, !matched, active, busy 0, retain 5>
+  +-o display0  <class IODisplayConnect, id 0x1000005b9, registered, matched, active, busy 0 (0 ms), retain 6>
+  | +-o AppleDisplay  <class AppleDisplay, id 0x1000005bb, registered, matched, active, busy 0 (0 ms), retain 8>
+  +-o IOFramebufferUserClient  <class IOFramebufferUserClient, id 0x1000005be, !registered, !matched, active, busy 0, retain 5>
+  +-o IOFramebufferSharedUserClient  <class IOFramebufferSharedUserClient, id 0x1000006cd, !registered, !matched, active, busy 0, retain 4>
++-o PhxAMDFB  <class PhxAMDFB, id 0x100000480, registered, matched, active, busy 0 (12127 ms), retain 22>
+    {
+      "IOPMStrictTreeOrder" = Yes
+      "boot-gamma-restored" = <00000000>
+      "IOFramebufferOpenGLIndex" = 0
+      "IODisplayParameters" = "IOFramebufferParameterHandler is not serializable"
+      "IOAccelTypes" = "IOService:/AppleACPIPlatformExpert/PCI0@0/AppleACPIPCI/GPPA@8,1/IOPP/VGA@0/NMXAccel"
+      "built-in" = Yes
+      "PhxFBHTotal" = 3232
+      "IOPersonalityPublisher" = "com.luuumi.PhxAccel"
+      "IOPCIPrimaryMatch" = "0x19001002 0x150E1002"
+      "IOAccelIndex" = 0
+      "PhxFBWidth" = 3072
+      "PhxFBRefreshMilliHz" = 120000
+      "CFBundleIdentifier" = "com.luuumi.PhxAccel"
+      "IOAccelRevision" = 2
+      "IOCFPlugInTypes" = {"ACCF0000-0000-0000-0000-000a2789904e"="IOAccelerator2D.plugin"}
+      "IOProviderClass" = "IOPCIDevice"
+      "IOClass" = "PhxAMDFB"
+      "CFBundleIdentifierKernel" = "com.luuumi.PhxAccel"
+      "PhxFBHeight" = 1920
+      "PhxFBVTotal" = 2000
+      "IOGeneralInterest" = "IOCommand is not serializable"
+      "IOMatchCategory" = "IOFramebuffer"
+      "IOProbeScore" = 60000
+    }
+    
+
+== NMXAccel
++-o NMXAccel  <class NMXAccel, id 0x100000520, registered, matched, active, busy 0 (9 ms), retain 80>
+      "PerformanceStatisticsAccum" = {"orphanedReusableVidMemoryHitRate"=0,"texturePageOutBytes"=0,"swapCompleteVideoWaitTime"=0,"orphanedReusableSysMemoryHitRate"=0,"dataBufferCount"=0,"oolTexturePageInBytes"=0,"textureCount"=11,"iosurfaceTextureCreationCount"=0,"surfaceReadLockIdleWaitTime"=0,"freeDataBufferWaitTime"=0,"orphanedReusableSysMemoryBytes"=0,"ioSurfaceReadOutBytes"=0,"agprefTextureCreationCount"=0,"orphanedReusableSysMemoryCount"=0,"finishAll2DWaitTime"=0,"orphanedNonReusableSysMemoryCount"=0,"ioSurfacePageOutBytes"=0,"surfaceBufferReadOutBytes"=0,"surfaceTextureCreationCount"=0,"textureReadOutBytes"=0,"gartMapInBytesPerSample"=0,"swapBytesPerSample"=0,"dataBytesPerSample"=0,"surfaceCount"=15,"clientGLWaitTime"=0,"surfaceCopyInWaitTime"=0,"clientSharedAllocatedBytes"=196608,"surfaceCopyOutWaitTime"=0,"gartMapOutBytesPerSample"=0,"ioSurfacePageInBytes"=0,"gartCacheBytes"=33554432,"volatileSurfaceCount"=0,"vramEvictionWaitTime"=0,"oolTextureCreationBytes"=0,"freeToAllocGPUAddressWaitTime"=0,"oolTextureCreationCount"=0,"orphanedReusableVidMemoryCount"=0,"orphanedReusableVidMemoryBytes"=0,"context2DCount"=1,"inUseSysMemoryBytes"=0,"bufferSwapCount"=0,"orphanedNonReusableVidMemoryBytes"=0,"contextGLCount"=0,"finish2DWaitTime"=0,"gartSizeBytes"=11453247488,"recoveryCount"=0,"stdTexturePageInBytes"=0,"agprefTextureCreationBytes"=0,"gartUsedBytes"=0,"surfaceWriteLockIdleWaitTime"=0,"surfaceBufferPageInBytes"=0,"finishGLWaitTime"=0,"iosurfaceTextureCreationBytes"=0,"finishCLWaitTime"=0,"finishVideoWaitTime"=0,"contextCLCount"=0,"freeSurfaceBackingWaitTime"=0,"swapCompleteGLWaitTime"=0,"orphanedNonReusableSysMemoryBytes"=0,"inUseVidMemoryBytes"=94371840,"agpTextureCreationBytes"=0,"stdTextureCreationBytes"=0,"agpTextureCreationCount"=0,"stdTextureCreationCount"=0,"surfaceSetShapeIdleWaitTime"=0,"gartFreeBytes"=11453247488,"textureVolunteerUnloadBytes"=0,"bufferFlipCount"=0,"hardwareSubmitWaitTime"=0,"swapComplete2DWaitTime"=0,"surfaceBufferPageOutBytes"=0,"surfaceBufferTextureCreationCount"=0,"hardwareWaitTime"=0,"contextVideoCount"=0,"freeSurfaceSwapBufferWaitTime"=0,"orphanedNonReusableVidMemoryCount"=0}
+      "PerformanceStatistics" = {"orphanedReusableVidMemoryHitRate"=0,"texturePageOutBytes"=0,"swapCompleteVideoWaitTime"=0,"orphanedReusableSysMemoryHitRate"=0,"dataBufferCount"=0,"oolTexturePageInBytes"=0,"textureCount"=11,"iosurfaceTextureCreationCount"=0,"surfaceReadLockIdleWaitTime"=0,"freeDataBufferWaitTime"=0,"orphanedReusableSysMemoryBytes"=0,"ioSurfaceReadOutBytes"=0,"agprefTextureCreationCount"=0,"orphanedReusableSysMemoryCount"=0,"finishAll2DWaitTime"=0,"orphanedNonReusableSysMemoryCount"=0,"ioSurfacePageOutBytes"=0,"surfaceBufferReadOutBytes"=0,"surfaceTextureCreationCount"=0,"textureReadOutBytes"=0,"gartMapInBytesPerSample"=0,"swapBytesPerSample"=0,"dataBytesPerSample"=0,"surfaceCount"=15,"clientGLWaitTime"=0,"surfaceCopyInWaitTime"=0,"clientSharedAllocatedBytes"=196608,"surfaceCopyOutWaitTime"=0,"gartMapOutBytesPerSample"=0,"ioSurfacePageInBytes"=0,"gartCacheBytes"=33554432,"volatileSurfaceCount"=0,"vramEvictionWaitTime"=0,"oolTextureCreationBytes"=0,"freeToAllocGPUAddressWaitTime"=0,"oolTextureCreationCount"=0,"orphanedReusableVidMemoryCount"=0,"orphanedReusableVidMemoryBytes"=0,"context2DCount"=1,"inUseSysMemoryBytes"=0,"bufferSwapCount"=0,"orphanedNonReusableVidMemoryBytes"=0,"contextGLCount"=0,"finish2DWaitTime"=0,"gartSizeBytes"=11453247488,"recoveryCount"=0,"stdTexturePageInBytes"=0,"agprefTextureCreationBytes"=0,"gartUsedBytes"=0,"surfaceWriteLockIdleWaitTime"=0,"surfaceBufferPageInBytes"=0,"finishGLWaitTime"=0,"iosurfaceTextureCreationBytes"=0,"finishCLWaitTime"=0,"finishVideoWaitTime"=0,"contextCLCount"=0,"freeSurfaceBackingWaitTime"=0,"swapCompleteGLWaitTime"=0,"orphanedNonReusableSysMemoryBytes"=0,"inUseVidMemoryBytes"=94371840,"agpTextureCreationBytes"=0,"stdTextureCreationBytes"=0,"agpTextureCreationCount"=0,"stdTextureCreationCount"=0,"surfaceSetShapeIdleWaitTime"=0,"gartFreeBytes"=11453247488,"textureVolunteerUnloadBytes"=0,"bufferFlipCount"=0,"hardwareSubmitWaitTime"=0,"swapComplete2DWaitTime"=0,"surfaceBufferPageOutBytes"=0,"surfaceBufferTextureCreationCount"=0,"hardwareWaitTime"=0,"contextVideoCount"=0,"freeSurfaceSwapBufferWaitTime"=0,"orphanedNonReusableVidMemoryCount"=0}
+== processes
+156 WindowServer
+268 /bin/bash /Users/Shared/gpu/phxboot.sh
+1263 /bin/bash /Users/Shared/gpu/phxboot.sh
+10440 bash /Users/asada/Desktop/nullarc/gpu/nullarc_logs.sh wsperf /Users/asada/nullarc_ws_perf.txt /tmp/wsperf.RWNJQu/cmd-drag.log /tmp/wsperf.RWNJQu/cmd-f1-exact.log /tmp/wsperf.RWNJQu/cmd-fpsanim.log /tmp/wsperf.RWNJQu/cmd-launchpad-folder.log /tmp/wsperf.RWNJQu/cmd-launchpad.log /tmp/wsperf.RWNJQu/cmd-minimize.log /tmp/wsperf.RWNJQu/cmd-missioncontrol.log /tmp/wsperf.RWNJQu/cmd-vplay-1080p.log /tmp/wsperf.RWNJQu/cmd-vplay-4k.log /tmp/wsperf.RWNJQu/counters-drag-windows.log /tmp/wsperf.RWNJQu/counters-drag.log /tmp/wsperf.RWNJQu/counters-f1-exact.log /tmp/wsperf.RWNJQu/counters-fpsanim.log /tmp/wsperf.RWNJQu/counters-free.log /tmp/wsperf.RWNJQu/counters-idle.log /tmp/wsperf.RWNJQu/counters-launchpad-folder.log /tmp/wsperf.RWNJQu/counters-launchpad-folders.log /tmp/wsperf.RWNJQu/counters-launchpad.log /tmp/wsperf.RWNJQu/counters-minimize.log /tmp/wsperf.RWNJQu/counters-missioncontrol.log /tmp/wsperf.RWNJQu/counters-vplay-1080p.log /tmp/wsperf.RWNJQu/counters-vplay-4k.log /tmp/wsperf.RWNJQu/gpu-faults.log /tmp/wsperf.RWNJQu/intervals-drag-windows.log /tmp/wsperf.RWNJQu/intervals-drag.log /tmp/wsperf.RWNJQu/intervals-f1-exact.log /tmp/wsperf.RWNJQu/intervals-fpsanim.log /tmp/wsperf.RWNJQu/intervals-free.log /tmp/wsperf.RWNJQu/intervals-idle.log /tmp/wsperf.RWNJQu/intervals-launchpad-folder.log /tmp/wsperf.RWNJQu/intervals-launchpad-folders.log /tmp/wsperf.RWNJQu/intervals-launchpad.log /tmp/wsperf.RWNJQu/intervals-minimize.log /tmp/wsperf.RWNJQu/intervals-missioncontrol.log /tmp/wsperf.RWNJQu/intervals-vplay-1080p.log /tmp/wsperf.RWNJQu/intervals-vplay-4k.log /tmp/wsperf.RWNJQu/plugin-stats.log /tmp/wsperf.RWNJQu/sample-dock-launchpad-folder.log /tmp/wsperf.RWNJQu/sample-dock-launchpad-folders.log /tmp/wsperf.RWNJQu/sample-dock-launchpad.log /tmp/wsperf.RWNJQu/sample-dock-minimize.log /tmp/wsperf.RWNJQu/sample-ws-drag-windows.log /tmp/wsperf.RWNJQu/sample-ws-drag.log /tmp/wsperf.RWNJQu/sample-ws-fpsanim.log /tmp/wsperf.RWNJQu/sample-ws-free.log /tmp/wsperf.RWNJQu/sample-ws-launchpad-folder.log /tmp/wsperf.RWNJQu/sample-ws-launchpad-folders.log /tmp/wsperf.RWNJQu/sample-ws-launchpad.log /tmp/wsperf.RWNJQu/sample-ws-minimize.log /tmp/wsperf.RWNJQu/sample-ws-missioncontrol.log /tmp/wsperf.RWNJQu/sample-ws-vplay-4k.log /tmp/wsperf.RWNJQu/summary.log /tmp/wsperf.RWNJQu/gpu-fault-dump.bin /tmp/wsperf.RWNJQu/gpu-fault-ibs.bin /tmp/wsperf.RWNJQu/*.jpg
+10443 log show --last 2h --style compact --info --predicate sender == "PhxBringup" OR sender == "PhxAccel" OR eventMessage CONTAINS "PhxBringup" OR eventMessage CONTAINS "NMXAccel"
+  OR eventMessage CONTAINS "PhxFB" OR eventMessage CONTAINS "PhxAMDFB" OR eventMessage CONTAINS "NVMTL"
+  OR eventMessage CONTAINS "radv" OR eventMessage CONTAINS "phxboot" OR eventMessage CONTAINS "GPU Restart"
+  OR eventMessage CONTAINS[c] "panic" OR eventMessage CONTAINS "IOAccel" OR process == "mesboot" OR process == "mtlprobe"
+  OR (process == "WindowServer" AND (messageType == error OR messageType == fault))
+10444 bash /Users/asada/Desktop/nullarc/gpu/nullarc_logs.sh wsperf /Users/asada/nullarc_ws_perf.txt /tmp/wsperf.RWNJQu/cmd-drag.log /tmp/wsperf.RWNJQu/cmd-f1-exact.log /tmp/wsperf.RWNJQu/cmd-fpsanim.log /tmp/wsperf.RWNJQu/cmd-launchpad-folder.log /tmp/wsperf.RWNJQu/cmd-launchpad.log /tmp/wsperf.RWNJQu/cmd-minimize.log /tmp/wsperf.RWNJQu/cmd-missioncontrol.log /tmp/wsperf.RWNJQu/cmd-vplay-1080p.log /tmp/wsperf.RWNJQu/cmd-vplay-4k.log /tmp/wsperf.RWNJQu/counters-drag-windows.log /tmp/wsperf.RWNJQu/counters-drag.log /tmp/wsperf.RWNJQu/counters-f1-exact.log /tmp/wsperf.RWNJQu/counters-fpsanim.log /tmp/wsperf.RWNJQu/counters-free.log /tmp/wsperf.RWNJQu/counters-idle.log /tmp/wsperf.RWNJQu/counters-launchpad-folder.log /tmp/wsperf.RWNJQu/counters-launchpad-folders.log /tmp/wsperf.RWNJQu/counters-launchpad.log /tmp/wsperf.RWNJQu/counters-minimize.log /tmp/wsperf.RWNJQu/counters-missioncontrol.log /tmp/wsperf.RWNJQu/counters-vplay-1080p.log /tmp/wsperf.RWNJQu/counters-vplay-4k.log /tmp/wsperf.RWNJQu/gpu-faults.log /tmp/wsperf.RWNJQu/intervals-drag-windows.log /tmp/wsperf.RWNJQu/intervals-drag.log /tmp/wsperf.RWNJQu/intervals-f1-exact.log /tmp/wsperf.RWNJQu/intervals-fpsanim.log /tmp/wsperf.RWNJQu/intervals-free.log /tmp/wsperf.RWNJQu/intervals-idle.log /tmp/wsperf.RWNJQu/intervals-launchpad-folder.log /tmp/wsperf.RWNJQu/intervals-launchpad-folders.log /tmp/wsperf.RWNJQu/intervals-launchpad.log /tmp/wsperf.RWNJQu/intervals-minimize.log /tmp/wsperf.RWNJQu/intervals-missioncontrol.log /tmp/wsperf.RWNJQu/intervals-vplay-1080p.log /tmp/wsperf.RWNJQu/intervals-vplay-4k.log /tmp/wsperf.RWNJQu/plugin-stats.log /tmp/wsperf.RWNJQu/sample-dock-launchpad-folder.log /tmp/wsperf.RWNJQu/sample-dock-launchpad-folders.log /tmp/wsperf.RWNJQu/sample-dock-launchpad.log /tmp/wsperf.RWNJQu/sample-dock-minimize.log /tmp/wsperf.RWNJQu/sample-ws-drag-windows.log /tmp/wsperf.RWNJQu/sample-ws-drag.log /tmp/wsperf.RWNJQu/sample-ws-fpsanim.log /tmp/wsperf.RWNJQu/sample-ws-free.log /tmp/wsperf.RWNJQu/sample-ws-launchpad-folder.log /tmp/wsperf.RWNJQu/sample-ws-launchpad-folders.log /tmp/wsperf.RWNJQu/sample-ws-launchpad.log /tmp/wsperf.RWNJQu/sample-ws-minimize.log /tmp/wsperf.RWNJQu/sample-ws-missioncontrol.log /tmp/wsperf.RWNJQu/sample-ws-vplay-4k.log /tmp/wsperf.RWNJQu/summary.log /tmp/wsperf.RWNJQu/gpu-fault-dump.bin /tmp/wsperf.RWNJQu/gpu-fault-ibs.bin /tmp/wsperf.RWNJQu/*.jpg
+== sysctl
+debug.phxagdc: 1
+debug.phxagdc_cmds: 71
+debug.phxagdc_fb_replies: 4
+debug.phxagdc_refused: 53
+debug.phxagdc_last_refused: 1809
+debug.phxagdc_k5: 6
+debug.phxfb_hold: 0
+debug.phxfb_remeasure: 120000
+debug.phxfb_alias: 1
+debug.phxfb_mbps_bar: 742
+debug.phxfb_mbps_wc: 56
+debug.phxfb_mbps_wb: 53
+debug.phxfb_alias_view: 0
+debug.phxfb_vbl_staged: 1
+debug.phxfb_vbl_n: 70314
+debug.phxfb_vbl_late_us_sum: 8061045
+debug.phxfb_vbl_late_us_max: 132126
+debug.phxfb_vbl_delay_who: 0
+debug.phxfb_vbl_delay_us: 0
+debug.phxbo_zero_check: 0
+debug.phxbo_profile_mode: 0
+debug.phxbo_profile_pid: 0
+debug.phxbo_profile: version=3 pid=0 mode=0 dropped=0 snapshot=non_atomic times=ns
+debug.phxbos_flush: 0
+debug.phxvm_pte_batch: 0
+debug.phxbos_flush_bytes: 0
+debug.phxvcn_sem_miss: 32596
+debug.phxvcn_ack_miss: 0
+debug.phxvcn_jobs: 544
+debug.phxhost_ro_imports: 366
+debug.phxvm_fault: status 0x00000000 page 0x0 (va 0x0) default page 0x6b1778000
+debug.phxvm_faults: GPU VM faults since boot: 9944 (status now 0x00000000); the last 16 below; first-fault snapshot: 16720 bytes (sysctl -b debug.phxvm_fault_dump)
+exact mode (debug.phxvm_fault_sync): 4883 gfx submissions waited for, 75 with a fault, 0 not done in 20 ms
+debug.phxvm_fault_sync: 0
+debug.phxvm_fault_hunt: no hunt run since boot (sudo sysctl -w debug.phxvm_fault_hunt=1)
+debug.phx_surfmark: 1
+debug.phxscanout_verify: 1
+debug.phxscanout_state: on
+debug.phxscanout_copies: 14869
+debug.phxscanout_us_sum: 17054917
+debug.phxscanout_busy: 0
+debug.phxscanout_mismatch: 0
+debug.phxscanout_moving: 0
+debug.phxscanout_gpuwait_us: 288844
+debug.phxscanout_gpulate: 2
+debug.phxscanout_lastbad: none
+debug.phxscanout_lock_us: 221947
+debug.phxscanout_flipwait_us: 7850647
+debug.phxscanout_flipwaits: 3739
+debug.phxscanout_map_us: 14831
+debug.phxscanout_sdma_us: 7930804
+debug.phxscanout_verify_us: 397996
+debug.phxscanout_vpos: lines 2000 blank 1997..77 | 921 978 941 1075 1033 878 862 761 806 742 853 1007 1023 1028 966 995 | 3739 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 | 320 4207 998 926 1058 1011 830 792 610 604 511 601 677 680 608 436
+debug.phxscanout_selftest: 0
+debug.nvaccelfb: 1
+debug.nvaccel_vm_alloc: 10
+debug.nvaccel_vm_alloc_bytes: 235929600
+debug.nvaccel_vm_dealloc: 0
+debug.nvaccel_vm_dealloc_bytes: 0
+debug.nvaccel_vm_refused: 0
+debug.nvaccel_vm_sticky: 1
+debug.nvaccel_vm_parked: 0
+debug.nvaccel_vm_unparked: 0
+debug.nvaccel_vm_park_released: 0
+debug.nvaccel_res_new: 15
+debug.nvaccel_res_free: 4
+debug.nvaccel_map_commit: 10
+debug.nvaccel_map_release: 6
+debug.nvaccel_map_free: 6
+debug.nvaccel_iop: 1
+debug.nvaccel_iop_ok: 14869
+debug.nvaccel_iop_fail: 0
+debug.nvaccel_iop_empty: 0
+debug.nvaccel_iop_src_res: 0
+debug.nvaccel_iop_src_surf: 14869
+debug.nvaccel_iop_blank: 130
+debug.nvaccel_iop_copy_skip: 0
+debug.nvaccel_iop_bench: 0
+debug.nvaccel_iop_read_us: 0
+debug.nvaccel_iop_gpucopy: 1
+debug.nvaccel_iop_gpu_copies: 14869
+debug.nvaccel_iop_gpu_fail: 0
+debug.nvaccel_iop_gpu_busy: 0
+debug.nvaccel_iop_sse: 1
+debug.nvaccel_iop_copy_us: 1061
+debug.nvaccel_iop_copy_us_max: 13703
+debug.nvaccel_iop_copy_us_sum: 17138345
+debug.nvaccel_iop_gap1: 11639
+debug.nvaccel_iop_gap2: 1681
+debug.nvaccel_iop_gap3: 213
+debug.nvaccel_iop_gap4: 1335
+debug.nvaccel_iop_phase_us_sum: 45608387
+debug.nvaccel_iop_vsync: 1
+debug.nvaccel_iop_vsync_waits: 15305
+debug.nvaccel_iop_vsync_late: 0
+debug.nvaccel_iop_flip: 0
+debug.nvaccel_iop_flips: 0
+debug.nvaccel_iop_flip_home: 0
+debug.nvaccel_iop_flip_lock: 0
+debug.nvaccel_iop_flip_novram: 0
+debug.nvaccel_iop_flip_stale: 0
+debug.nvaccel_iop_flip_unwritten: 0
+debug.nvaccel_iop_copy_unwritten: 0
+debug.nvaccel_iop_flip_refused: 0
+debug.nvaccel_crc_head: 0
+debug.nvaccel_crc: 0
+debug.nvaccel_iop_flip_hit: 0
+debug.nvaccel_iop_flip_miss: 0
+debug.nvaccel_iop_async: 1
+debug.nvaccel_iop_async_flips: 0
+debug.nvaccel_svdiag: 0
+debug.nvaccel_surface_gpu: 1
+debug.nvaccel_surface_gpu_on: 1
+debug.nvaccel_surface_gpu_marks: 89844
+debug.nvaccel_surface_gpu_waits: 9272
+debug.nvaccel_surface_pageoffs: 0
+debug.nvaccel_surface_pageoff_waits: 0
+debug.nvaccel_surface_gpu_timeouts: 0
+debug.nvaccel_surface_gpu_wait_max_us: 26263
+debug.nvaccel_iop_async_refused: 0
+debug.nvaccel_iop_async_drop: 0
+debug.nvaccel_iop_late: 0
+debug.nvaccel_iop_ok_h0: 14869
+debug.nvaccel_iop_ok_h1: 0
+debug.nvaccel_iop_ok_h2: 0
+debug.nvaccel_iop_ok_h3: 0
+debug.nvaccel_iop_ok_h4: 0
+debug.nvaccel_igpu: 0
+debug.nvaccel_heads_published: 1
+debug.nvaccel_heads_registered: 1
+debug.nvaccel_heads_piped: 1
+== Metal allow list
+# phxboot: Metal for every app; WindowServer composites on the GPU (armed only)
+-mediaanalysisd
+-photoanalysisd
+-Spotlight
+*
+!WindowServer
