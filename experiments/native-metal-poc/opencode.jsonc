@@ -91,5 +91,104 @@
       "resource": "shutdown*",
       "effect": "deny"
     }
-  ]
+  ],
+  "providers": {
+    "aitunnel": {
+      "name": "AITUNNEL",
+      "env": [
+        "AITUNNEL_API_KEY"
+      ],
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "https://api.aitunnel.ru/v1"
+      },
+      "models": {
+        "deepseek-v4.1-flash-1017": {
+          "name": "DeepSeek V4.1 Flash 1017",
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ]
+          }
+        },
+        "qwen3.8-flash": {
+          "name": "Qwen 3.8 Flash",
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ]
+          }
+        },
+        "glm-5.3": {
+          "name": "GLM 5.3",
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ]
+          }
+        },
+        "gemini-3.8-flash": {
+          "name": "Gemini 3.8 Flash",
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image",
+              "pdf"
+            ],
+            "output": [
+              "text"
+            ]
+          }
+        }
+      }
+    }
+  },
+  "model": "aitunnel/deepseek-v4.1-flash-1017",
+  "agents": {
+    "native-lead": {
+      "model": "aitunnel/deepseek-v4.1-flash-1017",
+      "steps": 12
+    },
+    "native-fence": {
+      "model": "aitunnel/glm-5.3",
+      "steps": 20
+    },
+    "native-lifetime": {
+      "model": "aitunnel/deepseek-v4.1-flash-1017",
+      "steps": 16
+    },
+    "native-abi": {
+      "model": "aitunnel/glm-5.3",
+      "steps": 18
+    },
+    "native-aco": {
+      "model": "aitunnel/glm-5.3",
+      "steps": 16
+    },
+    "native-air": {
+      "model": "aitunnel/deepseek-v4.1-flash-1017",
+      "steps": 14
+    },
+    "native-qa": {
+      "model": "aitunnel/qwen3.8-flash",
+      "steps": 12
+    },
+    "native-implementer": {
+      "model": "aitunnel/qwen3.8-flash",
+      "steps": 15
+    }
+  }
 }

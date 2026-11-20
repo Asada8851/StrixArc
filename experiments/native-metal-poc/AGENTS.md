@@ -32,3 +32,10 @@ Scope: **`experiments/native-metal-poc/` only**. This is an existing experiment,
 
 ## Report format
 For every deliverable: scope, exact files/commits inspected, what was changed (if anything), commands run, exit codes, actual artifacts, blocked/skipped/untested states, unknowns, next smallest safe step. Reply in Russian; keep code identifiers in English.
+
+<!-- STRIX-NATIVE-TRANSPORT-2026-11 -->
+## Latest verified report boundary (2026-11-19, newer than the 2026-11-16 snapshot)
+
+Historical G1/G2 blockers in this file are **dated history**, not current facts. Developer-provided INTERIM_RESULTS reports four authored gfx1150 offline compute codegens, 65 host-only tests, and 168 abstract event orderings. These are reported past results; verify the actual local artifacts and current Git status. NO live GPU dispatch or readback is established. Driver build 58 examined from dirty `3567988` source is NOT proven to match the macOS loaded kext. Do not treat `WAITSEQ` or mock retirement as hardware proof.
+
+Before continuing, read `docs/NEXT_TRANSPORT_SPRINT.md`, `docs/G3_EVIDENCE_MATRIX.md`, `docs/TRANSPORT_CONTRACT.md`, `docs/FIRST_READBACK_GATE.md` and `docs/INTERIM_RESULTS.md` if available. If paths moved, locate source files read-only. CPU and GPU quiescence are independent gates, and service-owned pins must survive client close. Host imports are excluded from the first transport design. Parallel research is read-only; ONE explicitly approved writer inside this experiment only.
