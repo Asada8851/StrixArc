@@ -1,0 +1,113 @@
++-o PhxBringup  <class PhxBringup, id 0x100000330, registered, matched, active, busy 0 (10 ms), retain 21>
+  | {
+  |   "IOClass" = "PhxBringup"
+  |   "phx-msr-tom" = 2147483648
+  |   "phx-msr-tom2" = 36507222016
+  |   "phx-fb-mc-base" = 549755813888
+  |   "phx-chip" = "strix-point"
+  |   "phx-fb-phys" = 32212254720
+  |   "IOMatchedAtBoot" = Yes
+  |   "phx-msr-mtrr-deftype" = 3072
+  |   "IOProviderClass" = "IOPCIDevice"
+  |   "IOProbeScore" = 0
+  |   "IOUserClientClass" = "IOAccelPhxNativeClient"
+  |   "phx-hdp-flush-src" = "direct"
+  |   "phx-pci-cmd-before" = 6
+  |   "phx-scanout-copy" = "sdma"
+  |   "phx-msr-syscfg" = 7602176
+  |   "phx-msr-pat" = 1971450118865158
+  |   "phx-stage" = "E3"
+  |   "phx-fb-aper-len" = 268435456
+  |   "CFBundleIdentifierKernel" = "org.drip.PhxBringup"
+  |   "phx-debug" = Yes
+  |   "phx-msr-mtrr-var" = <050000ff00000000000800ffffff000005000000fd000000000800fcffff0000060000000000000000080080ffff00000000007c00000000000800fcffff000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000>
+  |   "IOMatchCategory" = "PhxBringup"
+  |   "CFBundleIdentifier" = "org.drip.PhxBringup"
+  |   "phx-fb-aper-phys" = 37312528384
+  |   "phx-vcn" = 1
+  |   "phx-build" = 58
+  |   "phx-pci-cmd-after" = 6
+  |   "phx-fb-size" = 4294967296
+  |   "IOPCIMatch" = "0x19001002 0x150E1002"
+  |   "phx-hdp-flush-dword" = 3607
+  | }
+  | 
+  +-o IOAccelPhxNativeClient  <class IOAccelPhxNativeClient, id 0x1000005c8, !registered, !matched, active, busy 0, retain 5>
+  |   {
+  |     "IOUserClientCreator" = "pid 156, WindowServer"
+  |     "IOUserClientDefaultLocking" = Yes
+  |   }
+  |   
+  +-o IOAccelPhxNativeClient  <class IOAccelPhxNativeClient, id 0x1000005ee, !registered, !matched, active, busy 0, retain 5>
+  |   {
+  |     "IOUserClientCreator" = "pid 156, WindowServer"
+  |     "IOUserClientDefaultLocking" = Yes
+  |   }
+  |   
+  +-o IOAccelPhxNativeClient  <class IOAccelPhxNativeClient, id 0x10000069b, !registered, !matched, active, busy 0, retain 5>
+  |   {
+  |     "IOUserClientCreator" = "pid 620, ControlCenter"
+  |     "IOUserClientDefaultLocking" = Yes
+  |   }
+  |   
+  +-o IOAccelPhxNativeClient  <class IOAccelPhxNativeClient, id 0x1000006a1, !registered, !matched, active, busy 0, retain 5>
+  |   {
+  |     "IOUserClientCreator" = "pid 623, Finder"
+  |     "IOUserClientDefaultLocking" = Yes
+  |   }
+  |   
+  +-o IOAccelPhxNativeClient  <class IOAccelPhxNativeClient, id 0x1000006a3, !registered, !matched, active, busy 0, retain 5>
+  |   {
+  |   }
+  |   
+  +-o IOAccelPhxNativeClient  <class IOAccelPhxNativeClient, id 0x1000006ae, !registered, !matched, active, busy 0, retain 5>
+  |   {
+  |     "IOUserClientCreator" = "pid 161, loginwindow"
+  |     "IOUserClientDefaultLocking" = Yes
+  |   }
+  |   
+  +-o IOAccelPhxNativeClient  <class IOAccelPhxNativeClient, id 0x1000006bc, !registered, !matched, active, busy 0, retain 5>
+  |   {
+  |   }
+  |   
+  +-o IOAccelPhxNativeClient  <class IOAccelPhxNativeClient, id 0x1000006c9, !registered, !matched, active, busy 0, retain 5>
+  |   {
+  |     "IOUserClientCreator" = "pid 728, com.apple.dock.e"
+  |     "IOUserClientDefaultLocking" = Yes
+  |   }
+  |   
+  +-o IOAccelPhxNativeClient  <class IOAccelPhxNativeClient, id 0x1000006f1, !registered, !matched, active, busy 0, retain 5>
+  |   {
+  |     "IOUserClientCreator" = "pid 787, SafeEjectGPUServ"
+  |     "IOUserClientDefaultLocking" = Yes
+  |   }
+  |   
+  +-o IOAccelPhxNativeClient  <class IOAccelPhxNativeClient, id 0x1000006f8, !registered, !matched, active, busy 0, retain 5>
+  |   {
+  |     "IOUserClientCreator" = "pid 776, TextInputMenuAge"
+  |     "IOUserClientDefaultLocking" = Yes
+  |   }
+  |   
+  +-o IOAccelPhxNativeClient  <class IOAccelPhxNativeClient, id 0x1000006fa, !registered, !matched, active, busy 0, retain 5>
+  |   {
+  |     "IOUserClientCreator" = "pid 793, CursorUIViewServ"
+  |     "IOUserClientDefaultLocking" = Yes
+  |   }
+  |   
+  +-o IOAccelPhxNativeClient  <class IOAccelPhxNativeClient, id 0x100000701, !registered, !matched, active, busy 0, retain 5>
+  |   {
+  |     "IOUserClientCreator" = "pid 797, TextInputSwitche"
+  |     "IOUserClientDefaultLocking" = Yes
+  |   }
+  |   
+  +-o IOAccelPhxNativeClient  <class IOAccelPhxNativeClient, id 0x10000071a, !registered, !matched, active, busy 0, retain 5>
+  |   {
+  |   }
+  |   
+  +-o IOAccelPhxNativeClient  <class IOAccelPhxNativeClient, id 0x10000071d, !registered, !matched, active, busy 0, retain 5>
+      {
+        "IOUserClientCreator" = "pid 808, Terminal"
+        "IOUserClientDefaultLocking" = Yes
+      }
+      
+
