@@ -1,0 +1,18 @@
+# RESEARCH LOG 2026-11-21 — хронологический индекс сессии
+
+Индекс: каждый пункт — 1–2 строки со ссылкой на существующий документ. Таблицы не дублируются.
+
+1. **Метод.** Только host: проверено состояние git; без GPU, без IOKit, без sudo. См. docs/STATUS.md.
+2. **Baselines тестов.** Host-тесты 65 -> 80 -> 86; aco_probe — 5; четыре offline-пакета gfx1150 верифицированы. См. docs/ARCHITECTURE_CHECKPOINT.md.
+3. **Аудит RELEASE_MEM ORDERING.** Разбор barrier/fence ordering. См. docs/RELEASE_MEM_ORDERING_REVIEW.md.
+4. **Модель completion на host.** 9 fail-closed случаев, observational classifier, 2 aliasing-случая. См. tests/test_completion_provenance_model.py и docs/COMPLETION_PROVENANCE_HARNESS.md.
+5. **Идентичность загруженного kext (build 58).** sha256 04cacc..., manifest ROUND106, hashes source106 равны audited-дереву; reproducible build отсутствует; G3-01 PARTIAL. См. docs/KEXT_IDENTITY_LEDGER.md.
+6. **Evidence surfaces build 58.** Перечень наблюдаемых источников доказательств. См. docs/EVIDENCE_SURFACE_58.md.
+7. **Fault-наблюдения build 58 и причина.** 403/9944 faults; SUA_ERROR из-за отсутствия KIQ SET_RESOURCES (см. /home/asada/git/StrixArc/docs/gpu-vm-sua-faults-round107.md); семантика rptr; в тех boot-ах switch был выключен. См. docs/BUILD58_FAULT_EVIDENCE_20261121.md.
+8. **Семантика exact-mode.** fence >= seq под gpuLock; caveats: CPU seed и fence aliasing; подсчёт "75 с fault" ненадёжен. См. docs/STATUS.md.
+9. **R1 — fence aliasing в ABI 1.12.** Клиент не может вызвать `adoptQueue` (только debug-селектор 112 при `debugEnabled` + admin, L4102-4109/L3173); `fenceOff` проверяется только по диапазону/выравниванию (L1804-1806), равные offset и пересечение ring/wb/doorbell не отвергаются; ни HELLO, ни `phxn_info`, ни WAITSEQ не несут queue/incarnation-токена. Ложный «done» достижим лишь при параллельном host tool. G3-02 остаётся UNKNOWN. См. docs/R1_FENCE_ALIASING_ABI.md.
+10. **R2 — модель публикации bring-up.** 6 кейсов: нет строки `kiq: SET_RESOURCES` -> NOT_ATTEMPTED; полный `rptr` при отсутствии scratch -> ACCEPTED; частичный `rptr` -> UNCERTAIN; истёкшие 500 мс при полном `rptr` -> ACCEPTED; tally после сброса латча -> UNKNOWN. G3-06 остаётся MODEL ONLY. См. tests/test_bringup_publication_model.py.
+11. **R3 — неизменяемая completion-record (проект, не реализовано).** Предложены поля `work_id`, `queue_id`, `epoch` (инкарнация — новая механика), `seq_in_epoch`, `publish_state`, `completion_state`; вне записи: raw fence-слово, глобальный `gSeq`, латч fault-статуса. Точки линеаризации admit/reserve/publish/observe/complete/release; fail-closed правила для re-adoption, fallback, timeout, сброса латча, fault без атрибуции, смерти клиента, stop, aliasing. Сам дизайн гейты не двигает: G3-07/G3-08 остаются FAIL/UNKNOWN. См. docs/OPEN_PROBLEMS_AND_PLAN.md.
+12. **Gate-статусы (сводка; таблица в docs/G3_EVIDENCE_MATRIX.md не дублируется).** G3-01 PARTIAL; G3-02/03/05/06/08/09/10 — UNKNOWN или MODEL ONLY; G3-04 offline PARTIAL; G3-07 FAIL/UNKNOWN; G3-11 только CPU-модель; G3-12 не авторизован. Решение: NO-GO.
+13. **Открытые неизвестные.** Живые дескрипторы/GPUVM bindings; pins через close/stop; readback visibility; compute queue не задействована; нет reproducible build; качество log capture; fence aliasing в host-инструментах. См. docs/OPEN_PROBLEMS_AND_PLAN.md.
+14. **Коммиты сессии.** 425646c "Checkpoint host-only completion provenance model"; 4464f68 "Checkpoint loaded PhxBringup kext identity"; 2a01e69 "Checkpoint build 58 evidence surface and fault observations"; 8920ebf "Checkpoint exact-mode semantics and project docs to 2026-11-21"; b544064 "Checkpoint SUA fault cause and open-problems plan"; d6a4521 "Checkpoint R1 fence aliasing review and R2 publication model".
