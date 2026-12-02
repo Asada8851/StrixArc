@@ -150,3 +150,73 @@ not a promise of GPU compatibility or frame-time improvement.
 7. **Старые логи:** 15 сессий в `/home/asada/native_strix/nullarc_logs` не атрибутируются build 58; `dmesg.txt` там и в `out4` — короткие фильтрованные выдержки, отсутствие adopt-`IOLog` (L1824) — артефакт захвата.
 
 **Итог:** G3 остаётся **NO-GO** для live native compute dispatch; никаких GPU-работ, submissions, IOKit-вызовов или изменений kext не было.
+
+## Обновление 2026-11-21 (G3-FENCE)
+
+Аудит завершён, вердикт **B**; нормативный документ — `docs/COMPLETION_CONTRACT.md`.
+
+1. **Механизм.** `RELEASE_MEM` (`C0064900 | 06603514 | 40000000 | addr | seq`) и его порядок
+   после IB корректны и совпадают по полям с Linux `gfx_v11_0.c:6111-6142`. Blockers — ABI и
+   наблюдение, не аппаратный пакет.
+2. **Блокеры:** алиасинг fence-слова, отсутствие incarnation-токена, неатомарное 64-бит
+   наблюдение, fail-open пути (`seq <= gSeq`, `!gpuReady → busy=0`), reseed при re-adopt,
+   освобождение VMID/BO без доказанного retirement.
+3. **Изменения в рабочем дереве** (загруженный kext — по-прежнему build 58, эти изменения в нём
+   отсутствуют): guard уникальности fence-слова (`PhxBringup.cpp:1810-1825`), opt-in epoch-токен
+   (`:462`, `:1825`, `:2039`, `:2101`, `:1959-1977`, `:3389`, `:4204`), fail-closed стабильное
+   чтение `queueFence` (`:1914-1932`). Хеши: `PhxBringup.cpp` `a74bae65…54c17ee`,
+   `PhxNativeABI.h` `f22bc01d…3fec928`.
+4. **Тесты:** 97/97 host (в т.ч. `IncarnationTokenTests` — 6, `StableObservationTests` — 3).
+   Новых абстрактных моделей не добавлялось.
+5. **Не закрыто:** атомарность/когерентность 64-бит BAR0 на gfx1150 — UNKNOWN (реализовано
+   обнаружение гонки); гарантии №4–№7 открыты; failure signaling отсутствует. План live-измерения —
+   `docs/FENCE_OBSERVATION_LIVE_PLAN.md`; исполнение требует отдельного одобрения.
+
+**Итог:** G3 остаётся **NO-GO**.
+
+## Обновление 2026-11-21 (подготовка live-измерения fence, вариант A)
+
+GPU-операций не выполнялось; production `src/` не менялся; kext не пересобирался.
+
+1. **Инструменты.** Собраны `fence_read` (селектор 102, `count=2`, режимы `lohi`/`hilohi`) и
+   `mesboot` с командой `fencew` (`rel` = `RELEASE_MEM`, `wd` = два `WRITE_DATA` как контроль
+   torn). Созданы `fence_baseline.sh` (read-only) и `fence_observe.sh` (изолированный bring-up +
+   два ридера + писатель). Хеши: `mesboot` `ec107fb9…798be4`, `fence_read` `56546e86…398f7`.
+2. **Размещение.** Всё лежит на общем FAT (`nvme0n1p6`): `nullarc/gpu/phxctl/{mesboot,fence_read}`,
+   `nullarc/gpu/{fence_baseline.sh,fence_observe.sh}`, гайд `nullarc/gpu/FENCE_RUN_RU.txt`.
+   `fence_observe.sh` при запуске сам копирует новые бинарники в `/Users/Shared/gpu/phxctl`
+   (иначе `phxboot` использовал бы старый `mesboot` без `fencew`).
+3. **Хост и загрузка.** Тестовый хост — локальный `LENOVO 21Q4` (dual-boot). OpenCore —
+   `EFI/OC` на `nvme0n1p6`, запись `Boot0000`; `ShowPicker=true`, boot-args содержат
+   `phxdebug=1`. Изоляция от `NMXAccel` — `phxboot-off` + перезагрузка.
+4. **Identity EFI.** В `EFI/OC/Kexts/PhxBringup.kext` сейчас **round107** `55f42ea7…9169`
+   (build-константа 58); аудированный build 58 — `04cacc56…2897` в `nullarc/EFI-Kexts/` и
+   `round107-backup-before-faulttimes-20261121/`. Откат — `rollback_faulttimes107_efi.sh`
+   (из Linux, затем перезагрузка). Это уточняет прежнюю запись «загружен build 58»: номер
+   build совпадает, образ — round107.
+5. **Не закрыто:** live-прогон (`baseline → wd → rel`) требует ручной загрузки в macOS;
+   атомарность BAR0 остаётся UNKNOWN.
+
+**Итог:** G3 остаётся **NO-GO**.
+
+## Обновление 2026-11-21 (первый live-прогон fence: недействителен)
+
+1. **Что запускалось.** На macOS 15.8.1, build 58, `strix-point`, без `NMXAccel`: 5 baseline и
+   5 прогонов (`wd` 16:45, `rel` 16:32/16:50/16:54/16:59). Артефакты — `nullarc/fence-*` на
+   разделе `EFIPART`.
+2. **Результат.** PSP/TMR и firmware загрузились, но SMU не ответил
+   (`0x3 -> 0xe00002d6`, `0x2/0x16 -> 0xe00002d5`); `mes ADD_QUEUE` TIMEOUT; `fencew` —
+   `rptr stuck at 0`; fence-слово `0`, `valid=0`, все samples `torn`, `changes=1`.
+   **Атомарность BAR0 не измерена.**
+3. **Скорость читателя.** 130 755 samples/s (`hilohi`), 226 127/s (`lohi`) — методика быстрая;
+   после заполнения FAT — 268/274 samples/s.
+4. **Дефект инструмента.** Логирование каждого `torn` дало 1.08 ГБ за 35 с и заполнило 2 ГБ
+   раздел. Трассы вынесены в `evidence/fence-observation-20261121-raw/` (gzip), ридер ограничен
+   20 000 строк, `fence_observe.sh` теперь падает на SMU no-response / `ADD_QUEUE` TIMEOUT /
+   уже активной очереди и пишет `run=INVALID_*`.
+5. **Гипотеза.** Второй bring-up в той же загрузке: `SETUP_TMR` 1 мс против ~92 мс в успешных
+   atboot-логах, SMU молчит. Требуется свежая загрузка и один bring-up; не доказано.
+6. **Новые хеши.** `fence_read` `56546e86…398f7`; `fence_observe.sh` `07bba6aa…c2406`;
+   `mesboot` без изменений `ec107fb9…798be4`.
+
+**Итог:** G3 остаётся **NO-GO**; гарантия №3 — UNKNOWN; `wd`-контроль чувствительности не получен.

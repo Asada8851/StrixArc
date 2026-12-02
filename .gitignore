@@ -35,3 +35,10 @@ MSDM.dsl
 # Firmware images (VBIOS, ACPI VFCT carrying it) are AMD/OEM copyright with no redistribution grant
 *.rom
 VFCT.bin
+
+# Local agent state and backups
+.opencode/
+*.bak*
+
+# Raw fence traces stay local; docs reference them by path
+experiments/native-metal-poc/evidence/fence-observation-20261121-raw/

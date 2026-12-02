@@ -26,6 +26,7 @@ class FakeQueue:
         self.ready = False
         self.is_gfx = is_gfx
         self.fseq = [0] * HISTORY_SLOTS
+        self.fseq_gen = [0] * HISTORY_SLOTS  # adopt epoch each entry was submitted under (WAITSEQ token)
         self.head = self.tail = 0
         self._fence = fence_ref if fence_ref is not None else [0, 0]  # two separate 32-bit words (1899-1902)
         self.cpu_seeded = False
@@ -58,13 +59,16 @@ class CompletionProvenanceModel:
         self.executed = set()   # ground truth: fake GPU actually finished
         self.last_observed = None
         self.last_observation_atomic = True
+        self.adopt_gen = 0  # PhxBringup.cpp:462,1825,2083: bumps on every queue (re-)adopt
 
     # -- driver-shaped operations -------------------------------------------
 
     def adopt_queue(self, qi):  # PhxBringup.cpp:1810, 1819-1820
         q = self.queues[qi]
         q.fseq = [0] * HISTORY_SLOTS  # bzero(&q,...): history wiped
+        q.fseq_gen = [0] * HISTORY_SLOTS
         q.head = q.tail = 0
+        self.adopt_gen += 1  # PhxBringup.cpp:1825/2083: new incarnation
         q.fence_lo = self.g_seq & 0xFFFFFFFF  # fence seeded from CPU, not GPU
         q.fence_hi = self.g_seq >> 32
         q.cpu_seeded = True
@@ -92,6 +96,7 @@ class CompletionProvenanceModel:
             self.landed[seq] = None
             return seq
         qp.fseq[qp.tail & 63] = seq
+        qp.fseq_gen[qp.tail & 63] = self.adopt_gen  # PhxBringup.cpp:2021
         qp.tail += 1
         self.landed[seq] = qi
         return seq
@@ -126,6 +131,26 @@ class CompletionProvenanceModel:
     def queue_fence(self, qi):
         return self.observe_fence(qi)
 
+    def observe_fence_stable(self, qi, mid=None, retries=4):  # PhxBringup.cpp:1914-1932 (guard 3)
+        """hi -> lo -> hi, accept only if hi is unchanged; after retries return 0 (fail-closed)."""
+        q = self.queues[qi]
+        for _ in range(retries):
+            hi1 = q.fence_hi
+            if mid:
+                mid()
+            lo = q.fence_lo
+            if mid:
+                mid()
+            hi2 = q.fence_hi
+            if hi1 == hi2:
+                value = lo | (hi1 << 32)
+                self.last_observed = value
+                self.last_observation_atomic = True
+                return value
+        self.last_observed = 0
+        self.last_observation_atomic = False
+        return 0
+
     def gpu_retired(self):  # PhxBringup.cpp:1905-1921
         r = self.g_seq
         for q in self.queues:
@@ -149,6 +174,20 @@ class CompletionProvenanceModel:
                 if q.fseq[i & 63] == seq:  # single slot; any >= satisfies
                     return self.queue_fence(qi) >= seq
         return seq <= self.g_seq  # empty-history fallback (1939)
+
+    def gpu_seq_done_token(self, seq, gen):  # PhxBringup.cpp:1941-1957 (opt-in incarnation token)
+        """gen == 0 keeps the legacy answer; nonzero is fail-closed."""
+        if gen != 0 and gen != self.adopt_gen:  # PhxBringup.cpp:1942-1943
+            return False
+        if gen == 0 and seq <= self.gpu_retired():
+            return True
+        for qi, q in enumerate(self.queues):
+            if not q.ready:
+                continue
+            for i in range(q.head, q.tail):
+                if q.fseq[i & 63] == seq:
+                    return (gen == 0 or q.fseq_gen[i & 63] == gen) and self.queue_fence(qi) >= seq
+        return gen == 0 and seq <= self.g_seq
 
     def waitseq(self):  # PhxBringup.cpp:4200-4203
         if not self.gpu_ready:
@@ -349,6 +388,145 @@ class CompletionProvenanceTests(unittest.TestCase):
         self.assertTrue(m.gpu_seq_done(s))
         self.assertNotEqual(m.classify(s), COMPLETED)
         self.assertEqual(m.classify(s), UNKNOWN)  # fence == M != s: not its own
+
+
+# --- fence identity: the uniqueness gap (PhxBringup.cpp:1804-1806) ---------
+#
+# adoptQueue validates each field on its own (range/alignment) and never compares
+# the two queues' fenceOff. The model below keeps that shape: a per-field check
+# with no cross-queue state, plus the smallest guard that would reject an alias.
+# This is a host model only; the kext change is NOT approved and not made.
+
+def current_fence_field_ok(fence_off, fence_end):
+    """Exact shape of 1804-1806 for the fence field: alignment + inside aperture."""
+    return (fence_off & 7) == 0 and fence_off + 8 <= fence_end
+
+
+def current_fence_pair_ok(fence_off, fence_end, other):
+    """Today: two queues may name the same word; only the field itself is checked."""
+    return current_fence_field_ok(fence_off, fence_end) and current_fence_field_ok(other, fence_end)
+
+
+def proposed_fence_pair_ok(fence_off, fence_end, other):
+    """Minimal guard for the COMPLETION_CONTRACT: reserve the 8-byte word per queue."""
+    if not (current_fence_field_ok(fence_off, fence_end) and current_fence_field_ok(other, fence_end)):
+        return False
+    return fence_off + 8 <= other or other + 8 <= fence_off
+
+
+class FenceUniquenessTests(unittest.TestCase):
+    def test_equal_fence_off_is_accepted_today(self):
+        """1804-1806: same word for both queues passes; the alias scenarios above
+        are therefore reachable through the debug adopt path (R1: not a client)."""
+        self.assertTrue(current_fence_pair_ok(0x2550000, 0x40000000, 0x2550000))
+
+    def test_proposed_guard_rejects_the_alias(self):
+        """The contract's minimal fix: reject overlapping fence words, allow neighbours."""
+        self.assertFalse(proposed_fence_pair_ok(0x2550000, 0x40000000, 0x2550000))
+        self.assertFalse(proposed_fence_pair_ok(0x2550000, 0x40000000, 0x2550004))
+        self.assertTrue(proposed_fence_pair_ok(0x2550000, 0x40000000, 0x2550008))
+
+
+# --- incarnation token (PhxBringup.cpp:462,1825,2021,2083,3371,4184-4203) ----
+# Opt-in: WAITSEQ in[2] == 0 keeps the legacy answer; nonzero must equal the
+# epoch QUERYINFO reserved[3] had at submit time and the seq must still be in a
+# live queue's history with its fence past it. These tests pin the new
+# fail-closed branch only; they are a host model, not hardware evidence.
+
+class IncarnationTokenTests(unittest.TestCase):
+    def _ready(self):
+        m = CompletionProvenanceModel()
+        m.adopt_queue(0)  # compute only
+        return m, m.adopt_gen
+
+    def test_token_zero_keeps_legacy_answer(self):
+        """No token means the old behaviour, including the CPU-seeded fence."""
+        m, _ = self._ready()
+        s = m.gpu_submit(gfx=False)  # not executed
+        # token 0 must be indistinguishable from the pre-patch answer, defects included
+        self.assertEqual(m.gpu_seq_done_token(s, 0), m.gpu_seq_done(s))
+        self.assertFalse(m.gpu_seq_done_token(s, 0))  # seed was 0 here: not done
+
+    def test_current_epoch_and_fence_past_seq(self):
+        m, gen = self._ready()
+        s = m.gpu_submit(gfx=False)
+        m.gpu_complete(s)
+        self.assertTrue(m.gpu_seq_done_token(s, gen))
+
+    def test_current_epoch_but_fence_below_seq(self):
+        m, gen = self._ready()
+        s = m.gpu_submit(gfx=False)
+        self.assertFalse(m.gpu_seq_done_token(s, gen))
+
+    def test_old_epoch_after_readopt_is_not_certified(self):
+        """The guarantee-2 gap the token closes: reseed (1819-1820) makes the
+        legacy path say done, but the old token must not."""
+        m, gen = self._ready()
+        s = m.gpu_submit(gfx=False)
+        m.gpu_complete(s)
+        m.adopt_queue(0)  # history wiped, fence reseeded to g_seq >= s
+        self.assertTrue(m.gpu_seq_done_token(s, 0))       # legacy still fail-open
+        self.assertFalse(m.gpu_seq_done_token(s, gen))    # token is not fooled
+
+    def test_old_epoch_while_other_queue_history_survives(self):
+        """An adopt of another queue bumps the epoch but leaves queue 0's
+        history intact; the old token must still be rejected (the check is
+        against the current epoch, not just the entry stamp)."""
+        m, gen = self._ready()
+        s = m.gpu_submit(gfx=False)
+        m.gpu_complete(s)
+        m.adopt_queue(1)  # bumps adopt_gen; queue 0 history untouched
+        self.assertTrue(m.gpu_seq_done_token(s, 0))
+        self.assertFalse(m.gpu_seq_done_token(s, gen))
+
+    def test_evicted_seq_with_token_is_not_certified(self):
+        m, gen = self._ready()
+        s = m.gpu_submit(gfx=False)
+        m.gpu_complete(s)
+        for _ in range(HISTORY_SLOTS):
+            m.gpu_submit(gfx=False)
+            m.gpu_complete(m.g_seq)
+        self.assertNotIn(s, [m.queues[0].fseq[i & 63] for i in range(m.queues[0].head, m.queues[0].tail)])
+        self.assertFalse(m.gpu_seq_done_token(s, gen))
+
+
+# --- stable fence observation (PhxBringup.cpp:1914-1932, guarantee 3) -------
+# Approach A: hi -> lo -> hi, accept only when hi did not change, bounded
+# retries, otherwise 0 (which fails every fence >= seq check). Detection, not
+# a proof of BAR0 atomicity: hardware remains UNKNOWN.
+
+class StableObservationTests(unittest.TestCase):
+    def _model(self, hi, lo):
+        m = CompletionProvenanceModel()
+        m.adopt_queue(0)
+        m.queues[0].fence_hi, m.queues[0].fence_lo = hi, lo
+        return m
+
+    def test_stable_word_is_returned(self):
+        m = self._model(0x11223344, 0x55667788)
+        self.assertEqual(m.observe_fence_stable(0), 0x1122334455667788)
+        self.assertTrue(m.last_observation_atomic)
+
+    def test_one_shot_change_yields_the_new_value(self):
+        m = self._model(1, 0xFFFFFFFF)
+        state = {"done": False}
+
+        def mid():
+            if not state["done"]:
+                state["done"] = True
+                m.write_fence(0, 0x200000000)
+
+        self.assertEqual(m.observe_fence_stable(0, mid), 0x200000000)  # never old_hi|new_lo
+        self.assertTrue(m.last_observation_atomic)
+
+    def test_continuously_changing_hi_is_fail_closed(self):
+        m = self._model(1, 0)
+
+        def mid():
+            m.queues[0].fence_hi += 1
+
+        self.assertEqual(m.observe_fence_stable(0, mid), 0)
+        self.assertFalse(m.last_observation_atomic)
 
 
 if __name__ == "__main__":
