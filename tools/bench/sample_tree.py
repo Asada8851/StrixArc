@@ -2,6 +2,7 @@
 """sample_tree.py: what a macOS `sample` report says a process spent its time on, for StrixArc rounds.
 
   sample_tree.py <sample report> [--sym <image>=<unstripped binary> ...] [--top N] [--thread SUBSTR] [--chain N]
+A thread asleep in RADV's fence wait or on a lock counts as blocked, apart from busy and idle.
 
 The call graph's every node has a count; its own samples are the count minus its children's. Those are summed per
 (leaf frame, nearest caller in "our" code) - our code being the images that are not the system's (ffplay, FFmpeg's
@@ -15,7 +16,7 @@ import subprocess
 import sys
 from collections import Counter, defaultdict
 
-IDLE = ('__psynch_cvwait', 'semaphore_wait_trap', '__workq_kernreturn', '__semwait_signal', 'start_wqthread',
+IDLE = ('__psynch_cvwait', 'semaphore_wait_trap', 'semaphore_timedwait_trap', '__workq_kernreturn', '__semwait_signal', 'start_wqthread',
         '__select', 'kevent', '__psynch_mutexwait', 'thread_start')
 LINE = re.compile(r'^(?P<indent>[ +!:|]*?)(?P<count>\d+) (?P<rest>.*)$')
 FRAME = re.compile(r'^(?P<sym>.*?)\s+\(in (?P<img>[^)]+)\)(?:\s+(?:\+ \d+|load address 0x[0-9a-f]+ \+ (?P<off>0x[0-9a-f]+)))?')
@@ -68,7 +69,7 @@ def main():
     except ValueError:
         sys.exit('no call graph')
     stack, thread, per_thread = [], None, Counter()
-    selfc, idle = Counter(), Counter()
+    selfc, idle, blocked, blocked_thr = Counter(), Counter(), Counter(), Counter()
     nodes = []   # (depth, count, frame, thread)
     for ln in lines[start:]:
         if ln.startswith('Total number in stack'):
@@ -106,7 +107,14 @@ def main():
         if any(sym.startswith(x) for x in IDLE):
             idle[leaf] += own; continue
         ours = [fr for _, fr in reversed(stack[:-1]) if fr and not system(fr[1])][:chain]
+        # a Mach receive with none of our code above it is a run loop or a server thread waiting for a message
+        if sym.startswith('mach_msg2_trap') and (not ours or ours[0][1].startswith(('CoreDisplay', 'WindowServer'))):
+            idle[leaf] += own; continue
         caller = ' <- '.join(name(*fr) for fr in ours) if ours and system(img) else ''
+        # a thread asleep until the GPU signals (RADV's fence wait in the kernel) or until a lock frees: waiting, not work
+        near = [fr for _, fr in reversed(stack[:-1]) if fr and not system(fr[1])][:4]
+        if (sym.startswith('mach_msg2_trap') and any(fr[0].startswith('acd_kext_wait_seq') for fr in near)) or sym.startswith('__ulock_wait'):
+            blocked[(leaf, caller)] += own; blocked_thr[thr] += own; continue
         selfc[(leaf, caller)] += own
         per_thread[thr] += own
     total = sum(selfc.values())
@@ -117,6 +125,12 @@ def main():
     print('-- busy per leaf (nearest caller in our code)')
     for (leaf, caller), c in selfc.most_common(top):
         print(f'{c:8d}  {leaf}' + (f'   <- {caller}' if caller else ''))
+    if blocked:
+        print(f'-- blocked {sum(blocked.values())}: asleep on the GPU or a lock (per thread, then per caller)')
+        for thr, c in blocked_thr.most_common(6):
+            print(f'{c:8d}  {thr}')
+        for (leaf, caller), c in blocked.most_common(8):
+            print(f'{c:8d}  {leaf}' + (f'   <- {caller}' if caller else ''))
     by_img = defaultdict(int)
     for (leaf, caller), c in selfc.items():
         key = caller.split(' <- ')[0].rsplit('(', 1)[-1].rstrip(')') if caller else leaf.rsplit('(', 1)[-1].rstrip(')').split('+')[0]

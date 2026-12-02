@@ -111,6 +111,9 @@ void nvlog(const char *fmt, ...) {
 #endif
 }
 
+// W0b: where the plugin's time goes (stats10 lines in WindowServer); counters only
+#include "nvmtl_stats.h"
+
 #define NVMTL_OOM_STREAK      32
 #define NVMTL_OOM_COOLDOWN_NS (250ull * 1000ull * 1000ull)
 static _Atomic uint64_t g_oom_streak, g_oom_until;
@@ -144,6 +147,7 @@ static void nvmtl_alloc_failed(const char *what) {
 @interface NVMTLDevice : MTLIOAccelDevice <MTLDevice, MTLDeviceSPI>
 @end
 #import "NVMTLObjects.h"
+#include "nvmtl_texpark.h"
 void nvmtl_vendor_compile_airs(NSDictionary<NSString *, NSString *> *airs,
                                NSDictionary<NSString *, NSString *> *stages);
 void nvmtl_vendor_attach_sass(id device, id pipelineState, id function);
@@ -822,6 +826,7 @@ static BOOL nvmtl_desc_fbo(MTLTextureDescriptor *d) {
     return d && [d respondsToSelector:s] && ((BOOL (*)(id, SEL))objc_msgSend)(d, s);
 }
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)d {
+    NVS_TIME(NVS_TEXNEW);   // round 83: textures a frame, for ws_perf (statsnow)
     if (nvmtl_vk_init()) return nil;
     if (d.textureType == MTLTextureTypeTextureBuffer) {
         extern int nvmtl_pixfmt_public(MTLPixelFormat f, uint32_t *vk, uint32_t *bpp, int *a8);
@@ -856,7 +861,21 @@ static BOOL nvmtl_desc_fbo(MTLTextureDescriptor *d) {
             if (!(k & (k - 1))) nvlog("newTextureWithDescriptor: %lu multisample texture(s) asked for ShaderWrite - created like Apple (M1/D300 create them); no storage view", k); }
         if (nvmtl_vk_image_create_ms_full((uint32_t)d.width, (uint32_t)d.height, vkf, bpp, (uint32_t)d.sampleCount, (uint32_t)d.textureType, (uint32_t)d.arrayLength, &t->_i)) { nvmtl_alloc_failed("newTextureWithDescriptor"); nvlog("newTextureWithDescriptor: FAILED (multisample)"); return nil; }
     } else
-    if (nvmtl_vk_image_create_typed((uint32_t)d.width, (uint32_t)d.height, vkf, bpp, a8, (uint32_t)d.mipmapLevelCount, wantStex, (uint32_t)d.textureType, nvmtl_vk_layers_for_desc((uint32_t)d.textureType, (uint32_t)d.arrayLength, (uint32_t)d.depth), &t->_i)) { nvmtl_alloc_failed("newTextureWithDescriptor"); nvlog("newTextureWithDescriptor: FAILED"); return nil; }
+    {   // round 81: an image a dropped texture of the same shape left in the park (nvmtl_texpark.h), else a new one
+        const uint32_t layers = nvmtl_vk_layers_for_desc((uint32_t)d.textureType, (uint32_t)d.arrayLength, (uint32_t)d.depth);
+        const uint32_t tkey[12] = { 2, (uint32_t)d.width, (uint32_t)d.height, vkf, bpp, (uint32_t)a8, (uint32_t)d.mipmapLevelCount,
+                                    (uint32_t)wantStex, (uint32_t)d.textureType, layers, 0, 0 };
+        const int park = nvtp_on() && d.width <= UINT32_MAX && d.height <= UINT32_MAX;
+        if (!(park && nvtp_take(tkey, clock_gettime_nsec_np(CLOCK_UPTIME_RAW), &t->_i) == 0)
+            && nvmtl_vk_image_create_typed((uint32_t)d.width, (uint32_t)d.height, vkf, bpp, a8, (uint32_t)d.mipmapLevelCount, wantStex, (uint32_t)d.textureType, layers, &t->_i)) { nvmtl_alloc_failed("newTextureWithDescriptor"); nvlog("newTextureWithDescriptor: FAILED"); return nil; }
+        if (park) { t->_dparkable = YES; memcpy(t->_pkey, tkey, sizeof tkey); }
+        const uint64_t nt = atomic_load(&g_tp.made) + atomic_load(&g_tp.reused);
+        if (park && !(nt & (nt - 1)) && nt >= 64)
+            nvlog("texture recycle: %llu new, %llu recycled, %llu parked, %llu aged out, %llu evicted, %llu drained",
+                  (unsigned long long)atomic_load(&g_tp.made), (unsigned long long)atomic_load(&g_tp.reused),
+                  (unsigned long long)atomic_load(&g_tp.parked), (unsigned long long)atomic_load(&g_tp.aged),
+                  (unsigned long long)atomic_load(&g_tp.evicted), (unsigned long long)atomic_load(&g_tp.drained));
+    }
     nvmtl_alloc_ok();
     t->_q = nvmtl_device_queue();
     t->_stex = t->_i.storage != 0;
@@ -869,7 +888,13 @@ static BOOL nvmtl_desc_fbo(MTLTextureDescriptor *d) {
 typedef struct { uint32_t magic, seed, gen; } nvmtl_vram_tag;
 #define NVMTL_VRAM_MAGIC 0x564d5634u
 static unsigned long long g_surf_vram, g_surf_private, g_surfin_skip, g_surfin_copy;
-static CFStringRef nvmtl_vram_tag_key(NSUInteger plane) { return CFStringCreateWithFormat(NULL, NULL, CFSTR("NVMTLVramAt:p%lu"), (unsigned long)plane); }
+// the IOSurface value key per plane, made once (round 81: a formatted string at every surface texture bind) and handed
+// out retained, as the callers release it
+static CFStringRef nvmtl_vram_tag_key(NSUInteger plane) {
+    static CFStringRef keys[4]; static dispatch_once_t once;
+    dispatch_once(&once, ^{ for (unsigned long k = 0; k < 4; k++) keys[k] = CFStringCreateWithFormat(NULL, NULL, CFSTR("NVMTLVramAt:p%lu"), k); });
+    return plane < 4 ? (CFStringRef)CFRetain(keys[plane]) : CFStringCreateWithFormat(NULL, NULL, CFSTR("NVMTLVramAt:p%lu"), (unsigned long)plane);
+}
 static int nvmtl_vram_tag_current(IOSurfaceRef surf, NSUInteger plane, uint32_t seed)
 {
     CFStringRef k = nvmtl_vram_tag_key(plane); CFTypeRef v = IOSurfaceCopyValue(surf, k); CFRelease(k);
@@ -979,49 +1004,9 @@ static int nvmtl_surface_image_create(NVMTLTexture *t, IOSurfaceRef surf, NSUInt
     return nvmtl_vk_image_create_typed(w, h, vkf, bpp, a8, 1, stex, 2u, 1u, &t->_i);
 }
 
-static char nvmtl_surface_cache_key, nvmtl_surface_keep_key;
-// A surface's backing (a private image, or the surface's own pages imported for the GPU) lives as long as the application
-// keeps the surface, not just as long as one of its wrappers: CoreImage makes a new MTLTexture for every pass over a
-// pooled IOSurface and lets the previous one go first, and with only the weak cache entry the next pass would get a fresh
-// image uploaded from the surface's memory rather than the image the previous pass wrote. CoreAnimation's flatten cache
-// does the same every frame, and each new wrapper imported 0.5-4 MB again (wired, GPU-mapped, unmapped, freed: ~2.5 per
-// frame, a sixth of WindowServer's frame time, 2026-10-21). The backing holds the surface, so its ID cannot be reused
-// while the entry stands; entries whose surface only the backing still holds are dropped at the next insert.
-// Called under @synchronized(device).
-// "Only the backing holds it" counts the backings: a multi-plane surface has one entry per plane, each retaining the
-// surface, so with `<= 1` a video frame's surface (2 planes) was never dropped - every decoder pool's surfaces and their
-// private images stayed in WindowServer for good (1.1 GB after six clips, then no GPU memory left: 2026-10-27).
-static void nvmtl_surface_keep(id dev, NSArray *key, NVMTLTexture *t) {
-    NSMutableDictionary *keep = objc_getAssociatedObject(dev, &nvmtl_surface_keep_key);
-    if (!keep) { keep = [NSMutableDictionary new]; objc_setAssociatedObject(dev, &nvmtl_surface_keep_key, keep, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
-    CFMutableDictionaryRef held = CFDictionaryCreateMutable(NULL, 0, NULL, NULL);   // surface -> entries retaining it
-    for (NSArray *k in keep) {
-        NVMTLTexture *b = keep[k];
-        if (b->_surf && b->_surfOwned) CFDictionarySetValue(held, b->_surf, (const void *)((uintptr_t)CFDictionaryGetValue(held, b->_surf) + 1));
-    }
-    unsigned dropped = 0;
-    for (NSArray *k in keep.allKeys) {
-        NVMTLTexture *b = keep[k];
-        const CFIndex mine = b->_surf ? (CFIndex)(uintptr_t)CFDictionaryGetValue(held, b->_surf) : 0;
-        if (!b->_surf || CFGetRetainCount(b->_surf) <= (mine > 1 ? mine : 1)) { [keep removeObjectForKey:k]; dropped++; }
-    }
-    CFRelease(held);
-    keep[key] = t;
-    // logged when it moved: 32 entries or 64 MB of private images since the last line (and the first 16, every 1000th)
-    static unsigned long long inserts, droppedAll, lastPriv; static unsigned said; static unsigned long lastN;
-    droppedAll += dropped; inserts++;
-    unsigned long long priv = 0; unsigned host = 0;
-    for (NSArray *k in keep) { NVMTLTexture *b = keep[k];
-        if (b->_hostOn) host++; else priv += (unsigned long long)b->_i.w * b->_i.h * (b->_i.bpp ? b->_i.bpp : 4); }
-    const unsigned long n = (unsigned long)keep.count;
-    if (said < 16 || inserts % 1000 == 0 || (n > lastN ? n - lastN : lastN - n) >= 32
-        || (priv > lastPriv ? priv - lastPriv : lastPriv - priv) >= (64ull << 20)) {
-        said++; lastN = n; lastPriv = priv;
-        nvlog("surface keep: %lu entries (%u on their surface's pages, private images %llu MB), %u dropped now, %llu inserts, %llu dropped in all",
-              n, host, priv >> 20, dropped, inserts, droppedAll);
-    }
-}
+#include "nvmtl_surface_keep.h"
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)d iosurface:(IOSurfaceRef)surf plane:(NSUInteger)plane {
+    NVS_TIME(NVS_STEX);
     @synchronized(self) {
         NSMapTable *cache = objc_getAssociatedObject(self, &nvmtl_surface_cache_key);
         if (!cache) { cache = [NSMapTable strongToWeakObjectsMapTable];
@@ -1041,7 +1026,7 @@ static void nvmtl_surface_keep(id dev, NSArray *key, NVMTLTexture *t) {
     uint32_t vkf = 0, bpp = 0; int a8 = 0;
     if (nvmtl_pixfmt(d.pixelFormat, &vkf, &bpp, &a8)) return nil;
     int wantStex = (d.usage & MTLTextureUsageShaderWrite) != 0;
-    NSArray *key = surf ? @[@(IOSurfaceGetID(surf)), @(plane), @(w), @(h), @(d.pixelFormat), @(t->_ropt), @(t->_fbo)] : nil;
+    NSData *key = surf ? nvmtl_surface_key(surf, plane, w, h, d.pixelFormat, t->_ropt, t->_fbo) : nil;
     NVMTLTexture *backing = key ? [cache objectForKey:key] : nil;
     // Failed BAR imports use a private image. Repeated wrappers of the same
     // surface must share that image, just as successful family imports do,
@@ -1521,6 +1506,7 @@ MTLRenderPipelineDescriptor *nvmtl_gl_rewrite_descriptor(MTLRenderPipelineDescri
 NSData *nvmtl_translate_samplers(NVMTLFunction *fn, NSDictionary *states, uint32_t a8, NSString **err);
 void nvmtl_gl_tag_reflection(id refl, MTLRenderPipelineDescriptor *d);
 - (id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)d error:(NSError **)err {
+    NVS_TIME(NVS_RPIPE);
     if (err) *err = nil;
     // Work on a copy: some descriptor getters (vertexLinkedFunctions, ...) create their object on first read, and the
     // caller's descriptor then no longer equals a fresh one. Apple's GL keys its built-in (blit) pipelines by the
@@ -1877,6 +1863,27 @@ static void nvmtl_log_compute_descriptor(MTLComputePipelineDescriptor *d) {
         if (forceLinear) nvlog("samplers: nearest filters made linear in %s (compositor; NVMTL_WS_NEAREST=1 keeps them)", me ?: "?"); }
     if (forceLinear && (sd.minFilter != MTLSamplerMinMagFilterLinear || sd.magFilter != MTLSamplerMinMagFilterLinear)) {
         sd = [sd copy]; sd.minFilter = sd.magFilter = MTLSamplerMinMagFilterLinear; }
+    // Round 81: one sampler state per distinct unlabeled descriptor. CoreDisplay asks for the same sampler at every
+    // display frame (round 80's profile: ~0.1 ms a frame in vkCreateSampler, the pixel-state dictionary and the log
+    // line). A sampler state is immutable to its users; labeled ones are still made one by one.
+    // NVMTL_NO_SAMPLER_CACHE=1 turns it off.
+    static int sampCache = -1; static NSMutableDictionary *sampMap; static os_unfair_lock sampLock = OS_UNFAIR_LOCK_INIT;
+    if (sampCache < 0) sampCache = getenv("NVMTL_NO_SAMPLER_CACHE") == NULL;
+    NSData *skey = nil;
+    if (sampCache && !sd.label) {
+        const struct { uint32_t f[12]; float lo, hi; } k = { { (uint32_t)sd.normalizedCoordinates, (uint32_t)sd.minFilter,
+            (uint32_t)sd.magFilter, (uint32_t)sd.mipFilter, (uint32_t)sd.sAddressMode, (uint32_t)sd.tAddressMode,
+            (uint32_t)sd.rAddressMode, (uint32_t)sd.compareFunction, (uint32_t)sd.maxAnisotropy, (uint32_t)sd.borderColor,
+            (uint32_t)sd.supportArgumentBuffers, 0 }, sd.lodMinClamp, sd.lodMaxClamp };
+        skey = [NSData dataWithBytes:&k length:sizeof k];
+        os_unfair_lock_lock(&sampLock);
+        NVMTLSamplerState *hit = sampMap[skey];
+        const unsigned long distinct = sampMap.count;
+        os_unfair_lock_unlock(&sampLock);
+        if (hit) { static _Atomic unsigned long hits; const unsigned long n = atomic_fetch_add(&hits, 1) + 1;
+                   if (!(n & (n - 1)) && n >= 64) nvlog("sampler cache: %lu hits, %lu distinct", n, distinct);
+                   return hit; }
+    }
     NVMTLSamplerState *s = [NVMTLSamplerState new];
     s->_label = [sd.label copy];
     if (!sd.normalizedCoordinates) {
@@ -1913,9 +1920,17 @@ static void nvmtl_log_compute_descriptor(MTLComputePipelineDescriptor *d) {
           (__bridge void *)s, s->_s.s, linear ? "linear" : "nearest", repeat ? "repeat" : "clamp", (unsigned long)sd.minFilter, (unsigned long)sd.magFilter,
           (unsigned long)sd.mipFilter, sd.lodMinClamp, sd.lodMaxClamp, (int)sd.normalizedCoordinates, (unsigned long)sd.sAddressMode,
           (unsigned long)sd.tAddressMode, (unsigned long)sd.maxAnisotropy, sd.label.UTF8String ?: "-");
+    if (skey) {
+        os_unfair_lock_lock(&sampLock);
+        if (!sampMap || sampMap.count >= 256) sampMap = [NSMutableDictionary new];
+        NVMTLSamplerState *won = sampMap[skey];   // another thread made the same one meanwhile: keep that one
+        if (won) s = won; else sampMap[skey] = s;
+        os_unfair_lock_unlock(&sampLock);
+    }
     return s; }
 
 - (id<MTLComputePipelineState>)newComputePipelineStateWithFunction:(id<MTLFunction>)fn error:(NSError **)err {
+    NVS_TIME(NVS_CPIPE);
     if (err) *err = nil;
     if (nvmtl_vk_init()) return nvmtl_fail(err, @"newComputePipelineState: Vulkan is not up in this process");
     if (fn && ![(id)fn isKindOfClass:[NVMTLFunction class]])

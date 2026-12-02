@@ -11,6 +11,17 @@ TESTS = $(TEST_BIN_DIR)/test_rdna3_discovery_uma \
         $(TEST_BIN_DIR)/test_r3n_abi \
         $(TEST_BIN_DIR)/test_rdna3_chip \
         $(TEST_BIN_DIR)/test_vcn \
+        $(TEST_BIN_DIR)/test_nvmtl_stats \
+        $(TEST_BIN_DIR)/test_nvmtl_pcache \
+        $(TEST_BIN_DIR)/test_f1_scan \
+        $(TEST_BIN_DIR)/test_kiq_pm4 \
+        $(TEST_BIN_DIR)/test_nvmtl_texpark \
+        $(TEST_BIN_DIR)/test_nvmtl_dset_probe \
+        $(TEST_BIN_DIR)/test_nvmtl_spirv_mask \
+        $(TEST_BIN_DIR)/test_nvmtl_surfmark \
+        $(TEST_BIN_DIR)/test_nvmtl_surfmark45 \
+        $(TEST_BIN_DIR)/test_names \
+        $(TEST_BIN_DIR)/test_mac_bash \
         $(TEST_BIN_DIR)/fwplan
 
 .PHONY: all test clean kext fixtures bench
@@ -38,6 +49,38 @@ $(TEST_BIN_DIR)/test_rdna3_chip: tests/test_rdna3_chip.cpp src/amd/rdna3_chip.h 
 
 $(TEST_BIN_DIR)/test_vcn: tests/test_vcn.c src/amd/vcn_v4_0_5.h src/amd/vcn_regs_strix.h src/phxbringup/PhxNativeABI.h | $(TEST_BIN_DIR)
 	$(CC) -std=c11 -Wall -Wextra -Werror -Isrc/amd -Isrc/phxbringup tests/test_vcn.c -o $@
+
+$(TEST_BIN_DIR)/test_names: tests/test_names.sh | $(TEST_BIN_DIR)
+	cp $< $@ && chmod +x $@
+$(TEST_BIN_DIR)/test_mac_bash: tests/test_mac_bash.sh | $(TEST_BIN_DIR)
+	cp $< $@ && chmod +x $@
+
+# the composite marks over PhxBringup, against the bench's model of the kext (test_nvmtl_surfmark45: a build without the selector)
+$(TEST_BIN_DIR)/test_nvmtl_surfmark: tests/test_nvmtl_surfmark.c src/nmplugin/nvmtl_surfmark.h tools/bench/phxmock.c src/phxbringup/PhxNativeABI.h src/phxbringup/surfmark_gate.h | $(TEST_BIN_DIR)
+	$(CC) -std=gnu11 -Wall -Wextra -Werror -Wno-unused-function -Itools/bench/include -Isrc/phxbringup -Isrc/amd tests/test_nvmtl_surfmark.c tools/bench/phxmock.c -lpthread -o $@
+$(TEST_BIN_DIR)/test_nvmtl_surfmark45: $(TEST_BIN_DIR)/test_nvmtl_surfmark
+	printf '#!/bin/sh\nPHXMOCK_KEXT45=1 exec %s\n' "$(abspath $<)" > $@ && chmod +x $@
+
+$(TEST_BIN_DIR)/test_nvmtl_pcache: tests/test_nvmtl_pcache.c src/nmplugin/nvmtl_pcache.h src/nmplugin/nvmtl_stats.h | $(TEST_BIN_DIR)
+	$(CC) -std=gnu11 -Wall -Wextra -Werror -Wno-unused-function -Itests/fake_mach tests/test_nvmtl_pcache.c -lpthread -o $@
+
+$(TEST_BIN_DIR)/test_nvmtl_stats: tests/test_nvmtl_stats.c src/nmplugin/nvmtl_stats.h tests/fake_mach/mach/mach_vm.h | $(TEST_BIN_DIR)
+	$(CC) -std=gnu11 -Wall -Wextra -Werror -Wno-unused-function -Itests/fake_mach tests/test_nvmtl_stats.c -lpthread -o $@
+
+$(TEST_BIN_DIR)/test_f1_scan: tests/test_f1_scan.c src/phxbringup/f1_scan.h | $(TEST_BIN_DIR)
+	$(CC) -std=c11 -Wall -Wextra -Werror tests/test_f1_scan.c -o $@
+
+$(TEST_BIN_DIR)/test_kiq_pm4: tests/test_kiq_pm4.c tools/phxctl/kiq_pm4.h | $(TEST_BIN_DIR)
+	$(CC) -std=c11 -Wall -Wextra -Werror tests/test_kiq_pm4.c -o $@
+
+$(TEST_BIN_DIR)/test_nvmtl_spirv_mask: tests/test_nvmtl_spirv_mask.c src/nmplugin/nvmtl_spirv_mask.h | $(TEST_BIN_DIR)
+	$(CC) -std=gnu11 -Wall -Wextra -Werror -Wno-unused-function tests/test_nvmtl_spirv_mask.c -o $@
+
+$(TEST_BIN_DIR)/test_nvmtl_dset_probe: tests/test_nvmtl_dset_probe.c src/nmplugin/nvmtl_dset_probe.h | $(TEST_BIN_DIR)
+	$(CC) -std=gnu11 -Wall -Wextra -Werror -Wno-unused-function tests/test_nvmtl_dset_probe.c -lpthread -o $@
+
+$(TEST_BIN_DIR)/test_nvmtl_texpark: tests/test_nvmtl_texpark.c src/nmplugin/nvmtl_texpark.h | $(TEST_BIN_DIR)
+	$(CC) -std=gnu11 -Wall -Wextra -Werror -Wno-unused-function tests/test_nvmtl_texpark.c -lpthread -o $@
 
 # fwplan is a tool, not a test: built here so CI compiles it; `test` runs it on the Strix Point fixtures
 $(TEST_BIN_DIR)/fwplan: tools/fwplan/fwplan.cpp src/amd/rdna3_ucode_extract.cpp | $(TEST_BIN_DIR)

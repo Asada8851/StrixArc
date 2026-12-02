@@ -9,8 +9,11 @@
 # numbers from CoreGraphics (what the override is matched against), lists them all, and logs to the USB stick.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
-LM=~/gpu/metal/listmodes; [ -x "$HERE/../metal/listmodes" ] && LM="$HERE/../metal/listmodes"
-[ -x "$LM" ] || LM=""
+# listmodes from the stick (or ~/gpu/metal), run from a copy: the stick's file system may not keep the x bit
+LM=~/gpu/metal/listmodes; [ -f "$HERE/../metal/listmodes" ] && LM="$HERE/../metal/listmodes"
+if [ -f "$LM" ] && cp "$LM" /tmp/nullarc-listmodes-$(id -u) 2>/dev/null && chmod +x /tmp/nullarc-listmodes-$(id -u); then
+    xattr -d com.apple.quarantine /tmp/nullarc-listmodes-$(id -u) 2>/dev/null; LM=/tmp/nullarc-listmodes-$(id -u)
+else LM=""; fi
 LOGS=~/gpu/nullarc_logs.sh; [ -f "$HERE/nullarc_logs.sh" ] && LOGS="$HERE/nullarc_logs.sh"
 OV=/Library/Displays/Contents/Resources/Overrides
 LOG=/tmp/nullarc_hidpi.txt
@@ -35,7 +38,7 @@ show() {
     find "$OV" -type f 2>/dev/null | while IFS= read -r f; do say "   $f"; plutil -p "$f" 2>/dev/null | grep -E 'DisplayVendorID|DisplayProductID|ProductName' | sed 's/^/     /' | tee -a "$LOG"; done
     say "   DisplayResolutionEnabled: $(defaults read /Library/Preferences/com.apple.windowserver DisplayResolutionEnabled 2>/dev/null || echo unset)"
     if [ -n "$LM" ]; then say "== modes"; "$LM" | tee -a "$LOG"
-        if "$LM" | grep -q ' HiDPI'; then say "== HiDPI modes are there: System Settings -> Displays (Show all resolutions) -> 1536x960"
+        if "$LM" | grep -q ' id .* HiDPI'; then say "== HiDPI modes are there: System Settings -> Displays (Show all resolutions) -> 1536x960"
         else say "== NO HiDPI mode: macOS did not take the override for this framebuffer"; fi
     fi
 }

@@ -61,6 +61,18 @@ SYSCTL_INT(_debug, OID_AUTO, phxfb_vbl_staged, CTLFLAG_RW | CTLFLAG_LOCKED, &gVb
 SYSCTL_QUAD(_debug, OID_AUTO, phxfb_vbl_n, CTLFLAG_RD | CTLFLAG_LOCKED, &gVblN, "VBL ticks fired");
 SYSCTL_QUAD(_debug, OID_AUTO, phxfb_vbl_late_us_sum, CTLFLAG_RW | CTLFLAG_LOCKED, &gVblLateUsSum, "microseconds the VBL ticks fired past their deadlines, summed");
 SYSCTL_QUAD(_debug, OID_AUTO, phxfb_vbl_late_us_max, CTLFLAG_RW | CTLFLAG_LOCKED, &gVblLateUsMax, "the latest VBL tick, microseconds past its deadline (writable: 0 restarts it)");
+// Round 94, a test switch: one of the tick's two handlers called late. Frames whose content comes from a client paced
+// by the display link (an app's CADisplayLink, the Dock's Mission Control) went out every other tick, 63-65 fps, while
+// input-driven ones and a timer with a lucky offset went out at every tick (rounds 92-93, whenever a copied frame is
+// reported complete). Both the clients' display link and WindowServer's cycle hang off this tick: handler 0 is the
+// display pipe's, handler 1 IOFramebuffer's (which stamps the vblank time everyone's display link runs on).
+// debug.phxfb_vbl_delay_who: 0 none (as before), 1 = handler 0, 2 = handler 1; debug.phxfb_vbl_delay_us: by how much
+// (at most 7000). Both 0 at every boot.
+static int gVblDelayWho, gVblDelayUs;
+SYSCTL_INT(_debug, OID_AUTO, phxfb_vbl_delay_who, CTLFLAG_RW | CTLFLAG_LOCKED, &gVblDelayWho, 0,
+           "test: which VBL handler is called late: 0 none, 1 = handler 0 (the display pipe), 2 = handler 1 (IOFramebuffer)");
+SYSCTL_INT(_debug, OID_AUTO, phxfb_vbl_delay_us, CTLFLAG_RW | CTLFLAG_LOCKED, &gVblDelayUs, 0,
+           "test: microseconds that handler is called after the tick (0..7000)");
 // debug.phxfb_remeasure: the panel's refresh measured again (write 1), what PhxAMDFB reports (read, mHz). The boot daemon
 // switches the 880M's panel to 120 Hz (mesboot hz 120) while PhxAMDFB holds WindowServer back, then has it measured
 // again: the mode, the VBL tick and the AGDC's panel timing say 120 Hz before WindowServer opens the panel.
@@ -72,7 +84,8 @@ SYSCTL_PROC(_debug, OID_AUTO, phxfb_remeasure, CTLTYPE_INT | CTLFLAG_RW | CTLFLA
 static struct sysctl_oid *const kFbOids[] = { &sysctl__debug_phxfb_remeasure, &sysctl__debug_phxfb_alias, &sysctl__debug_phxfb_mbps_bar, &sysctl__debug_phxfb_mbps_wc,
                                               &sysctl__debug_phxfb_mbps_wb, &sysctl__debug_phxfb_alias_view,
                                               &sysctl__debug_phxfb_vbl_staged, &sysctl__debug_phxfb_vbl_n,
-                                              &sysctl__debug_phxfb_vbl_late_us_sum, &sysctl__debug_phxfb_vbl_late_us_max };
+                                              &sysctl__debug_phxfb_vbl_late_us_sum, &sysctl__debug_phxfb_vbl_late_us_max,
+                                              &sysctl__debug_phxfb_vbl_delay_who, &sysctl__debug_phxfb_vbl_delay_us };
 
 // The class name carries "AMD": CoreDisplay tells the GPU vendor from the framebuffer's class name (Intel, AMD, NVDA,
 // AppleParavirt), and for any other name it turns IOPresentment off, which left the panel on the software compositor
@@ -96,6 +109,7 @@ class PhxAMDFB : public IOFramebuffer {
     struct Irq { IOFBInterruptProc proc = nullptr; OSObject *target = nullptr; void *ref = nullptr; };
     Irq fVbl[4], fConnect;   // IOFramebuffer itself and, when it asks, IOAccelDisplayPipe each register a VBL handler
     thread_call_t fVblTimer = nullptr;
+    thread_call_t fVblLate[2] = { nullptr, nullptr };   // round 94: handler 0 / 1 called after the tick (debug.phxfb_vbl_delay_who)
     uint64_t fVblNext = 0;
     volatile bool fStopping = false;
     bool fBeside = false;   // another framebuffer (the firmware's IONDRV one) already drives this GPU: not the console
@@ -232,6 +246,15 @@ class PhxAMDFB : public IOFramebuffer {
         return kIOReturnUnsupported;
     }
 
+    // one call per handler: the handler's number rides in the function, thread_call_enter_delayed takes no argument
+    void vblLate(unsigned i) {
+        if (fStopping) return;
+        const Irq &q = fVbl[i];
+        const IOFBInterruptProc proc = __atomic_load_n(&q.proc, __ATOMIC_ACQUIRE);
+        if (proc) proc(q.target, q.ref);
+    }
+    static void vblLate0(thread_call_param_t p0, thread_call_param_t) { ((PhxAMDFB *)p0)->vblLate(0); }
+    static void vblLate1(thread_call_param_t p0, thread_call_param_t) { ((PhxAMDFB *)p0)->vblLate(1); }
     static void vblFire(thread_call_param_t p0, thread_call_param_t) {
         PhxAMDFB *me = (PhxAMDFB *)p0;
         if (me->fStopping) return;
@@ -247,9 +270,17 @@ class PhxAMDFB : public IOFramebuffer {
         OSAddAtomic64(1, &gVblN);
         gPhxVblLastAbs = due ? due : at;   // the vblank this tick stands for
         __atomic_add_fetch(&gPhxVblSeq, 1, __ATOMIC_RELEASE);
+        const int who = gVblDelayWho, us = gVblDelayUs;
         for (const Irq &q : me->fVbl) {
             const IOFBInterruptProc proc = __atomic_load_n(&q.proc, __ATOMIC_ACQUIRE);
-            if (proc) proc(q.target, q.ref);
+            if (!proc) continue;
+            const int i = (int)(&q - me->fVbl);
+            if (us > 0 && who == i + 1 && i < 2 && me->fVblLate[i]) {
+                uint64_t d; clock_interval_to_deadline((uint32_t)(us > 7000 ? 7000 : us), kMicrosecondScale, &d);
+                thread_call_enter_delayed(me->fVblLate[i], d);
+                continue;
+            }
+            proc(q.target, q.ref);
         }
         uint64_t period; nanoseconds_to_absolutetime(me->fFrameNs, &period);
         const uint64_t now = mach_absolute_time();
@@ -687,6 +718,7 @@ bool PhxAMDFB::start(IOService *provider)
     setProperty("PhxFBRefreshMilliHz", fRefreshMilliHz, 32);
     if (fHTotal) { setProperty("PhxFBHTotal", fHTotal, 32); setProperty("PhxFBVTotal", fVTotal, 32); }   // the AGDC's panel timing
     nanoseconds_to_absolutetime(fFrameNs, &gPhxFrameAbs);
+    fVblLate[0] = thread_call_allocate(vblLate0, this); fVblLate[1] = thread_call_allocate(vblLate1, this);
     fVblTimer = thread_call_allocate(vblFire, this);
     if (fVblTimer) { uint64_t d; clock_interval_to_deadline((uint32_t)(fFrameNs / 1000), kMicrosecondScale, &d); fVblNext = d; thread_call_enter_delayed(fVblTimer, d); }
     static IOPMPowerState states[2] = {
@@ -712,6 +744,7 @@ void PhxAMDFB::stop(IOService *provider)
     }
     phxAgdcRemove();
     if (fVblTimer) { thread_call_cancel(fVblTimer); while (!thread_call_free(fVblTimer)) { thread_call_cancel(fVblTimer); IOSleep(5); } fVblTimer = nullptr; }
+    for (thread_call_t &c : fVblLate) if (c) { thread_call_cancel(c); while (!thread_call_free(c)) { thread_call_cancel(c); IOSleep(5); } c = nullptr; }
     if (gAliasSysctl) { for (auto *o : kFbOids) sysctl_unregister_oid(o); gAliasSysctl = false; }
     gPhxFrameAbs = 0;
     OSSafeReleaseNULL(fAliasMap);

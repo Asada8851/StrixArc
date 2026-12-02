@@ -10,7 +10,11 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 G=/Users/Shared/gpu
 [ "$(id -u)" != 0 ] || { echo "run it without sudo (it asks for the password itself)"; exit 1; }
 say() { echo "== $*"; }
-[ -e ~/Desktop/nullarc ] || { ln -s "$HERE" ~/Desktop/nullarc && say "link on the Desktop: ~/Desktop/nullarc"; }
+# a link left from another volume (the USB stick, before the folder moved to the boot partition) is pointed here; run
+# through the link itself, both sides resolve to the same folder and it stays
+REAL=$(cd "$HERE" && pwd -P)
+[ -L ~/Desktop/nullarc ] && [ "$(cd ~/Desktop/nullarc 2>/dev/null && pwd -P)" != "$REAL" ] && rm -f ~/Desktop/nullarc
+[ -e ~/Desktop/nullarc ] || { ln -s "$REAL" ~/Desktop/nullarc && say "link on the Desktop: ~/Desktop/nullarc"; }
 sudo -v || exit 1
 ( while sleep 50; do sudo -n true 2>/dev/null || exit; done ) >/dev/null 2>&1 & KEEP=$!
 trap 'kill $KEEP 2>/dev/null' EXIT
@@ -39,6 +43,15 @@ else say "PhxAccel is this folder's build"; fi
 if [ -f "$HERE/metal/NVMTLDriver" ] && [ -f "$HERE/update_plugin.sh" ]; then
     PSUM=$(shasum "$HERE/metal/NVMTLDriver" | cut -d' ' -f1)
     if [ "$(cat $G/.plugin-installed 2>/dev/null)" != "$PSUM" ]; then
+        # its self-test first (gpu/surfkeep_test: the wrapper tables against this Mac's Foundation); the output goes to the stick
+        if [ -f "$HERE/gpu/surfkeep_test" ]; then   # run from a copy: the stick's file system may not keep the x bit
+            ST=/tmp/surfkeep_test.txt; cp "$HERE/gpu/surfkeep_test" /tmp/surfkeep_test && chmod +x /tmp/surfkeep_test
+            xattr -d com.apple.quarantine /tmp/surfkeep_test 2>/dev/null; /tmp/surfkeep_test > $ST 2>&1; rc=$?
+            mkdir -p "$HERE/../nullarc_logs" 2>/dev/null && cp $ST "$HERE/../nullarc_logs/$(date '+%Y%m%d-%H%M%S')-surfkeep_test.txt" 2>/dev/null
+            grep -E '^FAIL|^   [0-9]+ inserts' $ST
+            [ $rc = 0 ] || { say "STOP: the plugin's self-test failed (above; saved on the stick): the installed plugin stays"; exit 1; }
+            say "plugin self-test passed"
+        fi
         say "Metal plugin: installing this folder's build"
         sudo bash "$HERE/update_plugin.sh" | tail -2
         if [ "${PIPESTATUS[0]}" = 0 ] && echo "$PSUM" | sudo tee $G/.plugin-installed >/dev/null; then need_reboot "Metal plugin updated (WindowServer loads it at boot)"
@@ -87,6 +100,15 @@ if [ -f "$HERE/HZ120" ] && [ "$(cat $G/.hz120-round 2>/dev/null)" != "$ROUND" ];
     sudo touch $G/phxboot-120 && echo "$ROUND" | sudo tee $G/.hz120-round >/dev/null
     say "120 Hz at boot: on (sudo rm $G/phxboot-120 turns it off)"
 fi
+# 5a. after a crash turned things off: restore_gpu.sh once for a round folder that has the file RESTORE (the GPU, M2,
+# 120 Hz, SDMA copies, VCN at boot back on for the next boot, autorestore on from then)
+if [ -f "$HERE/RESTORE" ] && [ -f "$HERE/gpu/restore_gpu.sh" ] && [ "$(cat $G/.restore-round 2>/dev/null)" != "$ROUND" ]; then
+    sudo bash "$HERE/gpu/restore_gpu.sh" --no-reboot | head -1 && echo "$ROUND" | sudo tee $G/.restore-round >/dev/null
+    say "restored for the next boot: GPU, WindowServer on it, 120 Hz, SDMA copies, VCN; autorestore on"
+fi
+ioreg -rc PhxAMDFB -d0 | grep -q PhxAMDFB || { [ -e $G/phxboot-m2 ] && need_reboot "WindowServer on the GPU is on, this boot is on the firmware framebuffer"; }
+[ -e $G/phxboot-gpucopy ] && [ "$(sysctl -n debug.phxscanout_state 2>/dev/null)" != on ] && [ ! -e /var/db/phxboot.pending ] &&
+    need_reboot "SDMA copies at boot are on, this boot copies frames with the CPU"
 # 5b. VCN at boot ($G/phxboot-vcn): turned on once for a round whose folder has the file VCNBOOT; phxboot removes it
 # after a boot that hung bringing VCN up, and go.sh does not put it back that round
 if [ -f "$HERE/VCNBOOT" ] && [ "$(cat $G/.vcnboot-round 2>/dev/null)" != "$ROUND" ]; then
@@ -96,6 +118,23 @@ fi
 # (phxboot brings VCN up at its end, after WindowServer's watch: judged only once its mark is gone)
 [ -e $G/phxboot-vcn ] && [ ! -e /var/db/phxboot.pending ] && ! ioreg -rc PhxBringup -d1 | grep -q '"phx-vcn" = 1' &&
     need_reboot "VCN at boot is on, VCN is not up this boot (/Users/Shared/gpu/logs/vcn-boot.txt)"
+# 5c. KIQ SET_RESOURCES at bring-up ($G/phxboot-setres, the F1 fix candidate): turned on once for a round whose folder
+# has the file SETRES; phxboot removes it after a boot that did not get through, and go.sh does not put it back that
+# round. phxboot writes the boot's time to $G/setres.boot when it sent it: another time means this boot ran without.
+if [ -f "$HERE/SETRES" ] && [ "$(cat $G/.setres-round 2>/dev/null)" != "$ROUND" ]; then
+    sudo touch $G/phxboot-setres && echo "$ROUND" | sudo tee $G/.setres-round >/dev/null
+    say "KIQ SET_RESOURCES at bring-up: on (sudo rm $G/phxboot-setres turns it off)"
+fi
+# 5d. WindowServer's composite marks at boot ($G/phxboot-surfmark, W4): turned on once for a round whose folder has the file
+# SURFMARK; phxboot removes it after a boot that froze soon after them, and go.sh does not put it back that round
+if [ -f "$HERE/SURFMARK" ] && [ "$(cat $G/.surfmark-round 2>/dev/null)" != "$ROUND" ]; then
+    sudo touch $G/phxboot-surfmark && echo "$ROUND" | sudo tee $G/.surfmark-round >/dev/null
+    say "composite marks at boot: on from the next boot (sudo rm $G/phxboot-surfmark turns them off)"
+    [ "$(sysctl -n debug.phx_surfmark 2>/dev/null)" = 1 ] || need_reboot "composite marks at boot are on, this boot runs without them"
+fi
+BOOTSEC=$(sysctl -n kern.boottime | sed -n 's/^{ sec = \([0-9]*\),.*/\1/p')
+[ -e $G/phxboot-setres ] && { s=$(cat $G/setres.boot 2>/dev/null || echo 0); [ "${s:-0}" -lt "${BOOTSEC:-0}" ]; } &&
+    need_reboot "KIQ SET_RESOURCES at bring-up is on, this boot's bring-up ran without it"
 HZNOW=$(ioreg -rc PhxAMDFB -d1 | sed -n 's/.*"PhxFBRefreshMilliHz" = \([0-9]*\).*/\1/p' | head -1)
 [ -e $G/phxboot-120 ] && [ "${HZNOW:-0}" != 120000 ] && need_reboot "120 Hz at boot is on, the panel runs at ${HZNOW:-?} mHz this boot"
 ioreg -rc NMXAccel -d0 | grep -q NMXAccel || need_reboot "the GPU is not up this boot (/var/log/phxboot.log: $(tail -1 /var/log/phxboot.log))"

@@ -34,19 +34,23 @@ case "\$*" in
   -l*) echo '  "phx-build" = 44'; echo '  "phx-chip" = "strix-point"';;
 esac
 EOF
-    cat > sysctl <<'EOF'
+    cat > sysctl <<EOF
 #!/bin/bash
-case "$*" in *nvaccel_iop_ok*) echo 1234;; *phxvcn_jobs*) echo -1;; esac; exit 0
+if [ "\$1" = -w ]; then [ -n "\${FAKE_NO_SURFMARK:-}" ] && exit 1; echo "sysctl -w \$2" >> $B/actions.log; exit 0; fi
+case "\$*" in *nvaccel_iop_ok*) echo 1234;; *phxvcn_jobs*) echo -1;; esac; exit 0
 EOF
     printf '#!/bin/bash\necho "nvram $*" >> %s/actions.log\n' "$B" > nvram
     printf '#!/bin/bash\necho "shutdown $*" >> %s/actions.log\n' "$B" > shutdown
     printf '#!/bin/bash\ncase "$*" in *WindowServer*) [ "$1" = -x ] && echo 4242; exit 0;; esac; exit 1\n' > pgrep
     printf '#!/bin/bash\nexit 0\n' > codesign; cp codesign chown; cp codesign xattr
     # sleep: at once; "sleep 15" (the hang watcher's loop) ends the watcher
-    printf '#!/bin/bash\n[ "$1" = 15 ] && exit 1; exit 0\n' > sleep
+    printf '#!/bin/bash\n[ "$1" = 15 ] && exit 1; [ "$1" = 600 ] && exit 1; exit 0\n' > sleep
+    # phxboot under the Mac's bash when there is one (tools/bench/ws_perf_bench.sh)
+    [ -x "$HOME/opt/nullarc-cross/bash-3.2/bin/bash" ] && ln -sf "$HOME/opt/nullarc-cross/bash-3.2/bin/bash" bash
     printf '#!/bin/bash\necho 0\n' > id
     chmod +x ./*
-    printf '#!/bin/bash\necho "compute: up"; echo "gfx: up"\n' > "$B/G/full.sh"
+    # full.sh: the step's environment logged; with SR=1 mesboot's SET_RESOURCES line among the step's output
+    printf '#!/bin/bash\necho "full.sh $1 SR=${SR:-}" >> %s/actions.log\n[ "${SR:-}" = 1 ] && echo "kiq: SET_RESOURCES (queue mask ~0, cleaner shader 0x80025b0000) done in 5 ms, rptr 11 of 11"\necho "compute: up"; echo "gfx: up"\n' "$B" > "$B/G/full.sh"
     cat > "$B/G/phxctl/mesboot" <<EOF
 #!/bin/bash
 echo "mesboot \$*" >> $B/actions.log
@@ -55,6 +59,7 @@ case "\$1 \$2" in
             [ -n "\${FAKE_VCN_FAIL:-}" ] && { echo "vcn: PSP LOAD_IP_FW failed"; exit 1; }; echo "vcn: up";;
   "vcn adopt") touch $B/state/adopted; echo "vcn: adopt -> 0x0";;
   "vcn down") rm -f $B/state/adopted; echo "vcn: stopped";;
+  "hz 120") [ -n "\${FAKE_HZ_FAIL:-}" ] && { echo "hz: DMCUB does not take commands"; exit 4; }; echo "hz: 120";;
 esac
 exit 0
 EOF
@@ -104,13 +109,128 @@ setup
 boot
 check "no RADV or VCN lines, no mesboot vcn" "! grep -qE 'RADV|VCN' $B/G/phxboot.log && ! grep -q 'mesboot vcn' $B/actions.log && grep -q '^done' $B/G/phxboot.log"
 
+echo "## S1. KIQ SET_RESOURCES on (phxboot-setres): passed to the bring-up, its line logged, kept after a good boot"
+setup; touch "$B/G/phxboot-setres"
+boot
+check "SR=1 to full.sh, the kiq line in phxboot.log, the boot's time noted, pending gone, switch kept" "grep -q 'full.sh kiqsched SR=1' $B/actions.log && grep -q '^kiq: SET_RESOURCES .* done' $B/G/phxboot.log && [ -s $B/G/setres.boot ] && grep -q 'SET_RESOURCES: this boot got through, it stays on' $B/G/phxboot.log && [ ! -e $B/G/setres.pending ] && [ -e $B/G/phxboot-setres ] && grep -q '^done' $B/G/phxboot.log"
+echo "## S2. the last boot with SET_RESOURCES hung (setres.pending and the mark left): off, no kill switch, bring-up without it"
+setup; touch "$B/G/phxboot-setres" "$B/G/setres.pending" "$B/db/phxboot.pending"
+boot
+check "switch removed, SR empty this boot, no kill switch, boot finished, not autorestored" "grep -q 'with KIQ SET_RESOURCES did not finish' $B/G/phxboot.log && [ ! -e $B/G/phxboot-setres ] && grep -q 'full.sh kiqsched SR=\$' $B/actions.log && [ ! -e $B/G/phxboot-off ] && grep -q '^done' $B/G/phxboot.log && ! grep -qx setres $B/G/autorestore.wanted 2>/dev/null"
+echo "## S3. switch off: as before this round"
+setup
+boot
+check "SR empty, no kiq line, no setres files" "grep -q 'full.sh kiqsched SR=\$' $B/actions.log && ! grep -q 'kiq:' $B/G/phxboot.log && ! ls $B/G/setres.* >/dev/null 2>&1"
+
+echo "## M1. composite marks at boot (phxboot-surfmark): set once the boot is through, pending kept for the 10 min, switch kept"
+setup; touch "$B/G/phxboot-surfmark"
+boot
+check "the switch set after the watch, its line logged, pending there, kept" "grep -q 'sysctl -w debug.phx_surfmark=1' $B/actions.log && grep -q '^composite marks: on' $B/G/phxboot.log && [ -e $B/G/surfmark.pending ] && [ -e $B/G/phxboot-surfmark ] && grep -q '^done' $B/G/phxboot.log"
+check "marks set after the boot's mark is gone: a freeze there is not a failed bring-up" "[ \$(grep -n 'rm -f \"\$MARK\" \$G/setres.pending' $B/phxboot.sh | cut -d: -f1) -lt \$(grep -n 'sysctl -w debug.phx_surfmark=1' $B/phxboot.sh | cut -d: -f1) ]"
+echo "## M2. the last boot froze within 10 min of them: off, no kill switch, the boot as usual"
+setup; touch "$B/G/phxboot-surfmark" "$B/G/surfmark.pending"
+boot
+check "switch and pending gone, not set this boot, no kill switch, finished" "grep -q 'froze within 10 min of turning the composite marks on' $B/G/phxboot.log && [ ! -e $B/G/phxboot-surfmark ] && [ ! -e $B/G/surfmark.pending ] && ! grep -q 'phx_surfmark' $B/actions.log && [ ! -e $B/G/phxboot-off ] && grep -q '^done' $B/G/phxboot.log"
+echo "## M3. a PhxBringup without the switch: says so, nothing left pending"
+setup; touch "$B/G/phxboot-surfmark"
+FAKE_NO_SURFMARK=1 boot
+check "its line, no pending, the boot as usual" "grep -q 'this PhxBringup has no debug.phx_surfmark' $B/G/phxboot.log && [ ! -e $B/G/surfmark.pending ] && grep -q '^done' $B/G/phxboot.log"
+echo "## M4. switch off: nothing"
+setup
+boot
+check "not set, no line, no pending" "! grep -q 'phx_surfmark' $B/actions.log && ! grep -q 'composite marks' $B/G/phxboot.log && [ ! -e $B/G/surfmark.pending ]"
+check "the shutdown trap clears surfmark.pending, a WindowServer hang removes the switch" "grep -q 'watch.progress \$G/surfmark.pending' $B/phxboot.sh && grep -q 'they were on through this hang' $B/phxboot.sh"
+
+echo "## M5. an ordinary reboot while phxboot sits in its 15 s hang watch: the trap runs at once, nothing reads as a freeze at the next boot"
+setup; touch "$B/G/phxboot-surfmark" "$B/G/phxboot-vcn"
+printf '#!/bin/bash\n[ "$1" = 15 ] && exec /usr/bin/sleep 30\n[ "$1" = 600 ] && exec /usr/bin/sleep 300\nexit 0\n' > "$B/fake/sleep"
+PATH=$B/fake:$PATH bash "$B/phxboot.sh" & pb=$!
+for i in $(seq 1 100); do grep -q '^done' "$B/G/phxboot.log" 2>/dev/null && break; /usr/bin/sleep 0.1; done
+/usr/bin/sleep 0.5; [ -e "$B/G/surfmark.pending" ] && was=1 || was=0; t0=$(date +%s%N); kill -TERM $pb; wait $pb 2>/dev/null; ms=$(( ($(date +%s%N) - t0) / 1000000 ))
+check "marks pending before the TERM, gone within a second of it (${ms} ms), its line logged" "[ $was = 1 ] && [ $ms -lt 1000 ] && [ ! -e $B/G/surfmark.pending ] && grep -q 'shutdown: marks cleared' $B/G/phxboot.log"
+printf '#!/bin/bash\n[ "$1" = 15 ] && exit 1; [ "$1" = 600 ] && exit 1; exit 0\n' > "$B/fake/sleep"
+boot
+check "the next boot sees no freeze: the switch stays, VCN stays" "! grep -q 'froze within 10 min' $B/G/phxboot.log && ! grep -q 'hung within 20 s' $B/G/phxboot.log && [ -e $B/G/phxboot-surfmark ] && [ -e $B/G/phxboot-vcn ]"
+
 echo "## 6b. an orderly shutdown (SIGTERM) during the watch on the new RADV: on trial again at the next boot"
 setup; printf 'new\n%s\n' "$B/old.dylib" > "$B/G/radv.pending"
 printf '#!/bin/bash\n[ "$1" = 15 ] && exit 1\n[ "$1" = 5 ] && exec /usr/bin/sleep 1\nexit 0\n' > "$B/fake/sleep"
 PATH=$B/fake:$PATH bash "$B/phxboot.sh" & pb=$!
 for i in $(seq 1 50); do grep -q 'new RADV on trial' "$B/G/phxboot.log" 2>/dev/null && break; /usr/bin/sleep 0.1; done
 /usr/bin/sleep 1.5; kill -TERM $pb; wait $pb 2>/dev/null
+check "the shutdown trap clears setres.pending with the other marks" "grep -q 'vcn.pending \$G/setres.pending \$G/watch.progress' $B/phxboot.sh"
 check "trap: pending back to 'new', the backup line kept, the new RADV still installed" "grep -q 'shutdown: marks cleared' $B/G/phxboot.log && [ \"\$(head -1 $B/G/radv.pending)\" = new ] && [ \"\$(sed -n 2p $B/G/radv.pending)\" = $B/old.dylib ] && [ \"\$(radv_now)\" = 'new radv' ]"
+
+echo "## A1. autorestore: 120 Hz fails at boot -> back on for the next boot"
+setup; touch "$B/G/phxboot-120" "$B/G/phxboot-gpucopy" "$B/G/phxboot-autorestore"
+FAKE_HZ_FAIL=1 boot
+check "120 Hz turned off by the fail-safe, then back on for the next boot (attempt 1)" "grep -q '120 Hz did not come up' $B/G/phxboot.log && grep -q 'autorestore: back on for the next boot (attempt 1 of 2): hz120' $B/G/phxboot.log && [ -e $B/G/phxboot-120 ] && [ \"\$(cat $B/G/autorestore.count)\" = 1 ] && [ ! -s $B/G/autorestore.wanted ]"
+
+echo "## A2. autorestore: the last boot hung in the 120 Hz switch and the SDMA minute (the 15:30 case)"
+setup; touch "$B/G/phxboot-autorestore" "$B/G/hz120.pending" "$B/G/gpucopy.pending" "$B/db/phxboot.pending"
+boot
+check "both turned off at the start, both back on at the end, no kill switch" "grep -q '120 Hz at boot off' $B/G/phxboot.log && grep -q 'SDMA copies off' $B/G/phxboot.log && grep -q 'autorestore: back on .*hz120 gpucopy' $B/G/phxboot.log && [ -e $B/G/phxboot-120 ] && [ -e $B/G/phxboot-gpucopy ] && [ ! -e $B/G/phxboot-off ]"
+
+echo "## A3. autorestore: 2 attempts in a row did not hold -> left off"
+setup; touch "$B/G/phxboot-autorestore" "$B/G/hz120.pending" "$B/db/phxboot.pending"; echo 2 > "$B/G/autorestore.count"
+boot
+check "third time: left off, said how to restore" "grep -q 'autorestore: 2 attempts in a row did not hold; left off: hz120' $B/G/phxboot.log && [ ! -e $B/G/phxboot-120 ] && [ ! -s $B/G/autorestore.wanted ]"
+
+echo "## A4. autorestore: a good boot sets the attempts back to 0"
+setup; touch "$B/G/phxboot-autorestore" "$B/G/phxboot-120"; echo 1 > "$B/G/autorestore.count"
+boot
+check "nothing turned off: count 0" "grep -q 'autorestore: a good boot, attempts back to 0' $B/G/phxboot.log && [ \"\$(cat $B/G/autorestore.count)\" = 0 ]"
+
+echo "## A5. autorestore: the bring-up hung (mark left) -> kill switch; the boot after clears it"
+setup; touch "$B/G/phxboot-autorestore" "$B/db/phxboot.pending"
+boot
+check "kill switch set, GPU and M2 wanted back" "grep -q 'previous attempt did not finish' $B/G/phxboot.log && [ -e $B/G/phxboot-off ] && grep -qx gpu $B/G/autorestore.wanted && grep -qx m2 $B/G/autorestore.wanted"
+: > "$B/G/phxboot.log"; boot
+check "next boot: kill switch present -> cleared for the boot after, M2 armed (attempt 1)" "grep -q 'kill switch present' $B/G/phxboot.log && grep -q 'autorestore: back on .*gpu m2' $B/G/phxboot.log && [ ! -e $B/G/phxboot-off ] && [ -e $B/G/phxboot-m2 ] && grep -q 'nvram phxfb-boot=1' $B/actions.log"
+
+echo "## A6. no autorestore flag: the fail-safes leave things off, as before"
+setup; touch "$B/G/hz120.pending" "$B/db/phxboot.pending"
+boot
+check "120 Hz stays off, no autorestore line" "[ ! -e $B/G/phxboot-120 ] && ! grep -q autorestore $B/G/phxboot.log"
+
+echo "## A8. autorestore: the 120 Hz switch hangs, back on; a good boot; it hangs again the same day -> left off"
+setup; touch "$B/G/phxboot-autorestore" "$B/G/hz120.pending" "$B/db/phxboot.pending"
+boot
+check "first hang: back on (attempt 1), the time it was turned back on kept" "grep -q 'autorestore: back on .*hz120' $B/G/phxboot.log && [ -e $B/G/phxboot-120 ] && [ -s $B/G/autorestore.at.hz120 ]"
+: > "$B/G/phxboot.log"; boot
+check "a good boot in between: count back to 0, the day's mark stays" "grep -q 'a good boot, attempts back to 0' $B/G/phxboot.log && [ -s $B/G/autorestore.at.hz120 ]"
+: > "$B/G/phxboot.log"; touch "$B/G/hz120.pending" "$B/db/phxboot.pending"; boot
+check "second hang within the day: left off with the reason, not wanted back" "grep -q 'autorestore: hz120 failed again within a day of being turned back on: left off' $B/G/phxboot.log && [ ! -e $B/G/phxboot-120 ] && ! grep -qx hz120 $B/G/autorestore.wanted 2>/dev/null && ! grep -q 'autorestore: back on' $B/G/phxboot.log"
+
+echo "## A9. autorestore: turned back on more than a day ago -> a new hang gets its attempt again"
+setup; touch "$B/G/phxboot-autorestore" "$B/G/hz120.pending" "$B/db/phxboot.pending"; echo $(( $(date +%s) - 90000 )) > "$B/G/autorestore.at.hz120"
+boot
+check "back on, its time renewed" "grep -q 'autorestore: back on .*hz120' $B/G/phxboot.log && [ -e $B/G/phxboot-120 ] && [ \$(( \$(date +%s) - \$(cat $B/G/autorestore.at.hz120) )) -lt 60 ]"
+
+echo "## S1a. a hang 30 s into the watch, the panel at 120 Hz with frames: 120 Hz stays on, the bring-up mark judges"
+setup; touch "$B/G/phxboot-120" "$B/G/hz120.pending" "$B/db/phxboot.pending"; echo "30 2500" > "$B/G/watch.progress"
+boot
+check "not blamed on 120 Hz: it stays, the mark set the kill switch, progress cleared" "grep -q 'hung 30 s into WindowServer.s watch, the panel at 120 Hz and showing frames (2500): not the switch' $B/G/phxboot.log && [ -e $B/G/phxboot-120 ] && [ -e $B/G/phxboot-off ] && grep -q 'previous attempt did not finish' $B/G/phxboot.log && [ ! -e $B/G/watch.progress ]"
+
+echo "## S1b. a hang before the watch showed frames (a dark panel after the switch): 120 Hz off, as before"
+setup; touch "$B/G/phxboot-120" "$B/G/hz120.pending" "$B/db/phxboot.pending"; echo "5 0" > "$B/G/watch.progress"
+boot
+check "blamed on the switch: 120 Hz off, no kill switch" "grep -q 'did not get through the switch to 120 Hz' $B/G/phxboot.log && [ ! -e $B/G/phxboot-120 ] && [ ! -e $B/G/phxboot-off ]"
+
+echo "## S1c. a boot through the watch leaves no progress file; the watch wrote it while it ran"
+setup; touch "$B/G/phxboot-120"
+boot
+check "progress written during the watch, gone after it" "[ ! -e $B/G/watch.progress ] && grep -q 'WindowServer pid 4242, frames on the panel 1234' $B/G/phxboot.log"
+
+echo "## A7. restore_gpu.sh: everything on for the next boot"
+setup; touch "$B/G/phxboot-off" "$B/db/phxboot.pending" "$B/G/hz120.pending"; echo hz120 > "$B/G/autorestore.wanted"; echo 2 > "$B/G/autorestore.count"
+date +%s > "$B/G/autorestore.at.hz120"; date +%s > "$B/G/autorestore.at.gpucopy"
+mkdir -p "$B/LD" && touch "$B/LD/local.phxboot.plist"
+sed -e "s|/Users/Shared/gpu|$B/G|g; s|/var/db/phxboot.pending|$B/db/phxboot.pending|g; s|/var/log/phxboot.log|$B/G/phxboot.log|g" \
+    -e "s|/Library/LaunchDaemons|$B/LD|g" "$R/tools/phxctl/restore_gpu.sh" > "$B/restore_gpu.sh"
+PATH=$B/fake:$PATH bash "$B/restore_gpu.sh" --no-reboot < /dev/null > "$B/r.txt" 2>&1
+check "flags on, marks and kill switch gone, attempts 0, NVRAM armed" "for f in phxboot-m2 phxboot-120 phxboot-gpucopy phxboot-vcn phxboot-autorestore; do [ -e $B/G/\$f ] || exit 1; done; [ ! -e $B/G/phxboot-off ] && [ ! -e $B/db/phxboot.pending ] && [ ! -e $B/G/hz120.pending ] && [ \"\$(cat $B/G/autorestore.count)\" = 0 ] && [ ! -e $B/G/autorestore.wanted ] && ! ls $B/G/autorestore.at.* >/dev/null 2>&1 && grep -q 'nvram phxfb-boot=1' $B/actions.log"
+check "and the first boot after it runs all of it" "boot; grep -q 'panel at 120 Hz\\|hz: 120' $B/G/phxboot.log $B/actions.log && grep -q 'frames copied by SDMA' $B/G/phxboot.log && grep -q 'VCN up and handed' $B/G/phxboot.log"
 
 echo "## 7. update_radv.sh: install, then --undo"
 setup; mkdir -p "$B/pkg/nvmtl"; echo "newest radv" > "$B/pkg/nvmtl/libvulkan_radeon.dylib"; echo "installed radv" > "$B/GB/nvmtl/libvulkan_radeon.dylib"

@@ -15,6 +15,7 @@
 #include <signal.h>
 #include <time.h>
 #include "mes_v11_api_def.h"
+#include "kiq_pm4.h"
 
 #define UC_TYPE 0x4E34384Eu
 #define SEL_HELLO 0
@@ -139,6 +140,7 @@ static uint64_t fb_pa = 0x6A0000000ull;
 #define SCH_EOP  0x2513000ull
 #define TESTBUF  0x2520000ull
 #define MES_RES1 0x2590000ull            // MES resource_1: the cleaner shader fence page (SET_HW_RESOURCES_1)
+#define CLEANER_PG 0x25B0000ull          // the cleaner shader address SET_RESOURCES gives the CP: one s_endpgm (MESBOOT_SETRES)
 #define DUMMY_PG 0x2800000ull            // default/dummy page (Strix Point; Phoenix uses the Linux trace values); free: rings end below 0x2702000
 
 static int env_on(const char *n) { const char *v = getenv(n); return v && *v && *v != '0'; }
@@ -632,6 +634,34 @@ static void vm8_test(void)
    grbm_select(0, 0, 0, 0);
 }
 
+// F1 fix (round 79): KIQ SET_RESOURCES before any queue is mapped, as Linux does on GFX11 with MES
+// (amdgpu_gfx_mes_enable_kcq -> gfx11_kiq_set_resources, tools/phxctl/kiq_pm4.h). The cleaner shader it names is a page
+// of mesboot's own holding one s_endpgm: nothing asks the CP to run it (that is RUN_CLEANER_SHADER, Linux's enforce
+// isolation only), and if it ever ran, it would end at once. The KIQ is the one kiq_init_only started (MES pipe 1,
+// doorbell 0x18, ring empty); a scratch register write after the packet was to tell that the KIQ got through it.
+// Round 79 on the 880M: GPU VM faults since boot 0 (round 78: one at every VMID switch, thousands a session). The line
+// read "NOT DONE ... rptr 11 of 11": the KIQ read the whole ring, but the scratch write after the packet never landed -
+// the rptr is what says the packet went through. MESBOOT_SETRES=1 (phxboot with $G/phxboot-setres); off by default.
+static void kiq_setres(void)
+{
+   for (int i = 0; i < 1024; i++) vw(CLEANER_PG + i * 4, i ? 0 : KIQ_S_ENDPGM);
+   uint32_t p[KIQ_SET_RESOURCES_DW];
+   kiq_set_resources(p, ~0ull, MC(CLEANER_PG));
+   uint32_t w = 0;
+   for (int i = 0; i < KIQ_SET_RESOURCES_DW; i++) vw(KIQ_RING + w++ * 4, p[i]);
+   wr(SEG1(0x2040), 0xCAFEDEAD);
+   vw(KIQ_RING + w++ * 4, 0xC0017900); vw(KIQ_RING + w++ * 4, 0x40); vw(KIQ_RING + w++ * 4, 0x5E7E5000);   // scratch0
+   vw(KIQ_WB + 16, w); vw(KIQ_WB + 20, 0);
+   db(0x18 * 4, w);
+   int ms = 0;
+   for (; ms < 500 && rd(SEG1(0x2040)) != 0x5E7E5000; ms += 5) usleep(5000);
+   grbm_select(3, 1, 0, 0);
+   const uint32_t rptr = rd(SEG0(0x1fb3));
+   grbm_select(0, 0, 0, 0);
+   printf("kiq: SET_RESOURCES (queue mask ~0, cleaner shader 0x%llx) %s in %d ms, rptr %u of %u\n",
+          (unsigned long long)MC(CLEANER_PG), rd(SEG1(0x2040)) == 0x5E7E5000 ? "done" : "NOT DONE", ms, rptr, w);
+}
+
 static void sched_test(void)
 {
    sched_init();
@@ -699,6 +729,7 @@ static void sched_test(void)
       m.change_config.option.bits.limit_single_process = 0;
       mes_submit(&m, sizeof(m), offsetof(union MESAPI__MISC, api_status), "MISC CHANGE_CONFIG(limit_single_process=0)");
    }
+   if (env_on("MESBOOT_SETRES")) kiq_setres();
    if (env_on("MESBOOT_CS")) compute_via_mes();
    if (env_on("MESBOOT_GFX")) gfx_via_mes();
 }
@@ -971,6 +1002,97 @@ static void gfx_via_mes(void)
       kern_return_t kr = IOConnectCallScalarMethod(conn, SEL_DBG_ADOPTQ, in, 6, NULL, NULL);
       printf("adopt gfx queue -> kr 0x%x\n", kr);
    }
+}
+
+
+// Controlled writer for docs/FENCE_OBSERVATION_LIVE_PLAN.md. gfx_via_mes() has already created the
+// gfx queue; this only appends packets to it. rel = one 64-bit RELEASE_MEM per event (the path
+// queueFence observes); wd = two 32-bit WRITE_DATA packets with NOPs between (a deliberately
+// non-atomic control that must be visible as torn). Values stay outside each other's high/low
+// combinations, so a stale pair is in the set but a torn pair is not.
+static void fence_writer(void)
+{
+   static const uint64_t values[4] = {
+      0x00000000FFFFFFFFull, 0x00000001AAAAAAAAull,
+      0x00000002BBBBBBBBull, 0x00000003CCCCCCCCull
+   };
+   const uint64_t fen = MC(0x2580000ull);
+   const char *m = getenv("FENCEW_MODE");
+   const int wd = m && !strcmp(m, "wd");
+   const char *secs = getenv("FENCEW_SECONDS");
+   const char *cap = getenv("FENCEW_COUNT");
+   const int seconds = secs && *secs ? atoi(secs) : 30;
+   const unsigned long limit = cap && *cap ? strtoul(cap, NULL, 0) : 0;
+   const uint32_t block = wd ? 32u : 8u;
+   struct timespec t0, tn;
+   uint64_t events = 0, last_r = 0, last_progress_ms = 0;
+   uint32_t w, r;
+
+   gfx_via_mes();
+   w = vr(GFX_WB + 16);
+   r = vr(GFX_WB);
+   vw(0x2580000, 0); vw(0x2580004, 0);
+   clock_gettime(CLOCK_MONOTONIC, &t0);
+   last_r = r;
+   last_progress_ms = (uint64_t)t0.tv_sec * 1000 + (uint64_t)t0.tv_nsec / 1000000;
+   printf("fencew: mode=%s seconds=%d limit=%lu w=%u rptr=%u values=",
+          wd ? "wd" : "rel", seconds, limit, w, r);
+   for (unsigned i = 0; i < 4; i++)
+      printf("%s0x%016llx", i ? "," : "", (unsigned long long)values[i]);
+   printf("\n");
+   fflush(stdout);
+
+   for (;;) {
+      clock_gettime(CLOCK_MONOTONIC, &tn);
+      const int64_t elapsed_ms = ((int64_t)tn.tv_sec - (int64_t)t0.tv_sec) * 1000 +
+                                 ((int64_t)tn.tv_nsec - (int64_t)t0.tv_nsec) / 1000000;
+      if (seconds > 0 && elapsed_ms >= (int64_t)seconds * 1000) break;
+      if (limit && events >= limit) break;
+
+      // Do not overwrite an entry the CP has not consumed yet. rptr is a dword index and wraps
+      // with the ring; the unsigned difference stays valid as long as less than 2^31 is in flight.
+      for (;;) {
+         r = vr(GFX_WB);
+         if ((uint32_t)(w - r) <= GFX_RDW - block - 32) break;
+         clock_gettime(CLOCK_MONOTONIC, &tn);
+         const uint64_t ms = (uint64_t)tn.tv_sec * 1000 + (uint64_t)tn.tv_nsec / 1000000;
+         if (r != last_r) { last_r = r; last_progress_ms = ms; }
+         if (ms - last_progress_ms > 5000) {
+            printf("fencew: STOP: rptr stuck at %u (w=%u), events=%llu\n",
+                   r, w, (unsigned long long)events);
+            fflush(stdout);
+            return;
+         }
+         usleep(50);
+      }
+
+      const uint64_t v = values[events & 3];
+      const uint32_t idx = w & (GFX_RDW - 1);
+      if (!wd) {
+         const uint32_t p[8] = {0xC0064900, 0x06603514, 0x40000000,
+                                (uint32_t)fen, (uint32_t)(fen >> 32),
+                                (uint32_t)v, (uint32_t)(v >> 32), 0};
+         for (uint32_t i = 0; i < 8; i++)
+            vw(GFX_RING + ((idx + i) & (GFX_RDW - 1)) * 4, p[i]);
+      } else {
+         uint32_t p[32];
+         for (uint32_t i = 0; i < 32; i++) p[i] = 0xFFFF1000;   // gfx11 NOP
+         p[0] = 0xC0033700; p[1] = 0x00100500;                  // WRITE_DATA, low dword
+         p[2] = (uint32_t)fen; p[3] = (uint32_t)(fen >> 32); p[4] = (uint32_t)v;
+         p[16] = 0xC0033700; p[17] = 0x00100500;                // WRITE_DATA, high dword
+         p[18] = (uint32_t)(fen + 4); p[19] = (uint32_t)((fen + 4) >> 32);
+         p[20] = (uint32_t)(v >> 32);
+         for (uint32_t i = 0; i < 32; i++)
+            vw(GFX_RING + ((idx + i) & (GFX_RDW - 1)) * 4, p[i]);
+      }
+      w += block;
+      events++;
+      if ((events & 31) == 0) { vw(GFX_WB + 16, w); db(GFX_DB * 4, w); }
+   }
+   vw(GFX_WB + 16, w);
+   db(GFX_DB * 4, w);
+   printf("fencew: done events=%llu w=%u rptr=%u\n", (unsigned long long)events, w, vr(GFX_WB));
+   fflush(stdout);
 }
 
 static void sched_test(void);
@@ -2088,7 +2210,7 @@ static int accel_running(void)
 int main(int argc, char **argv)
 {
    if (open_kext()) return 1;
-   if (argc < 2) { fprintf(stderr, "mesboot gart|mes|kiqsched|gpustat|claim|gfx|all ...\n"); return 2; }
+   if (argc < 2) { fprintf(stderr, "mesboot gart|mes|kiqsched|gpustat|claim|gfx|fencew|all ...\n"); return 2; }
    if (strcmp(argv[1], "gpustat") && strcmp(argv[1], "dump") && strcmp(argv[1], "claim") && strcmp(argv[1], "dcnflip") &&
        strcmp(argv[1], "sdmatest") && strcmp(argv[1], "dpcd") && strcmp(argv[1], "dmub") && strcmp(argv[1], "dmubstate") && strcmp(argv[1], "dmubtrace") && strcmp(argv[1], "hz") &&
        strcmp(argv[1], "vcn") &&
@@ -2123,6 +2245,7 @@ int main(int argc, char **argv)
       printf("sched ring: wptr=%u seq=%llu\n", sch_wptr, (unsigned long long)sch_seq);
       gfx_via_mes();
    }
+   if (!strcmp(argv[1], "fencew")) { fence_writer(); return 0; }
    if (!strcmp(argv[1], "gpustat")) gpustat();
    if (!strcmp(argv[1], "dcnflip")) return dcnflip(argc > 2 ? atoi(argv[2]) : 4);
    if (!strcmp(argv[1], "sdmasys")) sdma_sys_test();
