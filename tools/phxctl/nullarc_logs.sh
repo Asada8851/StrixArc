@@ -11,13 +11,32 @@
 # NULLARC_LOGS_DEST=<dir> writes there instead (phxboot: $G/logs at every boot, picked up by the next run with the stick).
 # NULLARC_LOGS_SINCE / NULLARC_LOGS_UNTIL="YYYY-MM-DD HH:MM:SS" add window.txt: the same filter over that span (an
 # older boot; the unified log keeps days).
+# The folder cleans itself after every save: the round folder now sits on the 2 GB boot partition beside the EFI, and
+# a full partition would leave no room for the next round's kexts. The newest NULLARC_LOGS_KEEP entries stay (15), and
+# of those only as many as fit NULLARC_LOGS_MAX_MB (400); the one just written always stays. Only names this script
+# and go.sh write (<date>-<time>-<tag>) are removed. NULLARC_LOGS_PRUNE_ONLY=<dir> cleans that folder and collects nothing.
 TAG=${1:-manual}; [ $# -gt 0 ] && shift
 G=/Users/Shared/gpu
+# prune <dir> <entry to keep>
+prune() {
+    local dir=$1 mine=$2 keep=${NULLARC_LOGS_KEEP:-15} max_kb=$(( ${NULLARC_LOGS_MAX_MB:-400} * 1024 )) n=0 kb=0 sz e
+    [ -n "$dir" ] && [ -d "$dir" ] || return 0
+    ls -1 "$dir" 2>/dev/null | grep -E '^20[0-9]{6}-[0-9]{6}-.' | sort -r | while IFS= read -r e; do
+        n=$((n + 1)); sz=$(du -sk "$dir/$e" 2>/dev/null | awk '{ print $1 }'); kb=$((kb + ${sz:-0}))
+        [ "$e" = "$mine" ] && continue
+        if [ "$n" -gt "$keep" ] || [ "$kb" -gt "$max_kb" ]; then
+            kb=$((kb - ${sz:-0}))
+            rm -rf "$dir/$e" && echo "   (old logs removed: $e, ${sz:-0} KB)"
+        fi
+    done
+}
+if [ -n "${NULLARC_LOGS_PRUNE_ONLY:-}" ]; then prune "$NULLARC_LOGS_PRUNE_ONLY" ""; exit 0; fi
 DEST=${NULLARC_LOGS_DEST:-}
-[ -n "$DEST" ] || for v in /Volumes/*; do ls "$v"/nullarc-strix-*.zip >/dev/null 2>&1 && { DEST="$v/nullarc_logs"; break; }; done
+# the volume with the round folder (nullarc/go.sh), or the stick of the zip days
+[ -n "$DEST" ] || for v in /Volumes/*; do { [ -f "$v/nullarc/go.sh" ] || ls "$v"/nullarc-strix-*.zip >/dev/null 2>&1; } && { DEST="$v/nullarc_logs"; break; }; done
 [ -n "$DEST" ] || DEST=~/nullarc_logs
 D="$DEST/$(date '+%Y%m%d-%H%M%S')-$TAG"
-mkdir -p "$D" 2>/dev/null || { D=~/nullarc_logs/$(date '+%Y%m%d-%H%M%S')-$TAG; mkdir -p "$D"; }
+mkdir -p "$D" 2>/dev/null || { DEST=~/nullarc_logs; D=$DEST/$(date '+%Y%m%d-%H%M%S')-$TAG; mkdir -p "$D"; }
 # the test's own files first: the unified-log queries below take up to a minute, and a Ctrl-C or a reboot in that minute
 # lost them (round 53, 2026-10-28: the stick got everything but the test's log)
 for f in "$@"; do [ -f "$f" ] && cp "$f" "$D/"; done; sync
@@ -92,5 +111,7 @@ done
 ls -la /Library/Logs/DiagnosticReports 2>/dev/null | tail -30 > "$D/reports/list.txt"
 wait $P1 ${P2:-} ${P3:-} 2>/dev/null
 $S chown -R "$(id -u)" "$D" 2>/dev/null
+# phxboot keeps its own count in $G/logs
+[ -z "${NULLARC_LOGS_DEST:-}" ] && prune "$DEST" "$(basename "$D")"
 sync
 echo "logs: $D"

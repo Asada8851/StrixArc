@@ -15,6 +15,27 @@
 #      bash gpu/ws_perf.sh auto   only the automatic part
 #      bash gpu/ws_perf.sh quick  ~2 min: no wait after boot, nothing by hand: idle / fpsanim / Mission Control / Launchpad /
 #                                 a Launchpad folder / minimizing a window / dragging a window (uiauto, a fixed path)
+#      bash gpu/ws_perf.sh pacing     ~4 min, nothing by hand: fpsanim 12 times for 10 s and twice for half a minute, on the fixed scene
+#                                 (round 91 took 24 and a minute; a round's test is kept under 5 minutes). In 5 of
+#                                 20 passes of rounds 85-90 it ran a whole pass at 60-100 fps at low CPU, marks and masks on or off. A
+#                                 1 s profile the first few times that shows, and one of a normal run to set beside them.
+#                                 Round 92: every other pass paced by the display link (fpsanim vsync) and not by its 1/120 s
+#                                 timer, whose offset to the VBL tick is one random number per run; the ticks second by second;
+#                                 with PhxBringup 53 the parts of a copied frame's time and where the panel's scan was.
+#      bash gpu/ws_perf.sh pacing complete   ~4 min, nothing by hand, no reboot: round 92 found everything paced by the display link at
+#                                 ~64 fps (a frame every other tick) while a timer with a lucky offset got 120. A copied frame is
+#                                 reported complete on the next VBL tick (debug.nvaccel_iop_vsync=1), the tick WindowServer decides
+#                                 its next frame on. Within one boot: that switch 1 / 0 / 1 / 0, each with fpsanim by display link,
+#                                 by timer, Mission Control and a dragged window; the switch back as the boot had it at the end.
+#      bash gpu/ws_perf.sh pacing sweep      ~4 min, nothing by hand (PhxAccel of round 94+): round 93's switch changed nothing, so the
+#                                 offset between the clients' display link and WindowServer's cycle is tried: one of the VBL tick's
+#                                 two handlers called 2, 4, 6 ms late (debug.phxfb_vbl_delay_who / _us), fpsanim by display link and
+#                                 Mission Control under each; no delay first and last; off again at the end.
+#      bash gpu/ws_perf.sh pacing phase      ~3 min, nothing by hand, no reboot (fpsanim of round 95+): round 94's delays moved
+#                                 WindowServer's frame and the clients' display link together, so the move is shifted from the
+#                                 app's side: fpsanim makes it 0..7 ms after its display-link callback, a pass for each; then
+#                                 what WindowServer itself logged during a display-link pass and during a drag (ws-log-*.log).
+#      bash gpu/ws_perf.sh pacing staged     the same comparison for debug.phxfb_vbl_staged (the tick armed early and re-armed)
 #      bash gpu/ws_perf.sh ab masks   the same comparison for round 90's descriptor masks, the composite marks left as they are
 #      bash gpu/ws_perf.sh ab     ~8 min, nothing by hand, W4's comparison within one boot (PhxBringup 52+): a pass to warm
 #                                 the shaders up, then composite marks off / on / off / on, then a pass of each with
@@ -48,6 +69,8 @@ finish() {
     local line d=""
     set +u   # nothing here may end the script before the logs are saved
     [ -n "$MARKS_SET" ] && sudo -n sysctl -w debug.phx_surfmark="${MARKS_BOOT:-0}" >/dev/null 2>&1   # as this boot had them
+    [ -n "$KNOB_SET" ] && [ -n "$KNOB_BOOT" ] && sudo -n sysctl -w "debug.$KNOB=$KNOB_BOOT" >/dev/null 2>&1
+    [ -n "$SWEEP_SET" ] && { sudo -n sysctl -w debug.phxfb_vbl_delay_who=0 >/dev/null 2>&1; sudo -n sysctl -w debug.phxfb_vbl_delay_us=0 >/dev/null 2>&1; }
     SALL=""; stats_req end
     [ -n "$SCENE_IDS$SCENE_HID" ] && scene_down
     line=$(bash "$LOGS" wsperf "$LOG" "$T"/*.log "$T"/*.bin "$T"/*.jpg | tail -1)
@@ -78,9 +101,10 @@ trap 'kill $KEEP 2>/dev/null; finish' EXIT
 
 K="nvaccel_iop_ok nvaccel_iop_gap1 nvaccel_iop_gap2 nvaccel_iop_gap3 nvaccel_iop_gap4 nvaccel_iop_phase_us_sum
    nvaccel_iop_copy_skip nvaccel_iop_blank nvaccel_iop_fail phxfb_vbl_n nvaccel_surface_gpu_marks nvaccel_surface_gpu_waits
-   nvaccel_surface_pageoffs nvaccel_surface_pageoff_waits
+   nvaccel_surface_pageoffs nvaccel_surface_pageoff_waits nvaccel_iop_vsync_waits nvaccel_iop_vsync_late phxfb_vbl_late_us_sum
    nvaccel_surface_gpu_timeouts nvaccel_iop_gpu_copies nvaccel_iop_gpu_fail nvaccel_iop_gpu_busy phxscanout_copies
-   phxscanout_us_sum phxscanout_moving phxscanout_gpuwait_us phxscanout_gpulate phxvcn_sem_miss"
+   phxscanout_us_sum phxscanout_moving phxscanout_gpuwait_us phxscanout_gpulate phxvcn_sem_miss
+   phxscanout_lock_us phxscanout_flipwait_us phxscanout_flipwaits phxscanout_map_us phxscanout_sdma_us phxscanout_verify_us"
 snap() { for k in $K; do printf '%s=%s ' "$k" "$(sysctl -n debug.$k 2>/dev/null || echo 0)"; done; }
 val() { echo "$1" | tr ' ' '\n' | sed -n "s/^$2=//p"; }
 WS=$(pgrep -x WindowServer | head -1)
@@ -88,10 +112,35 @@ cputime() { ps -o time= -p "$1" 2>/dev/null | awk -F: '{ s = 0; for (i = 1; i <=
 avg() { awk -v u="$1" -v n="$2" -v d="${3:-1000}" -v f="${4:-%.2f}" 'BEGIN { if (n > 0) printf f, u / n / d; else printf "-" }'; }
 beep() { afplay "/System/Library/Sounds/$1.aiff" >/dev/null 2>&1 & }
 
+# pacing mode: from inside measure's loop, <tag> <second> <its frames>: a 1 s profile of WindowServer and fpsanim, the first 4 times a
+# run sinks below 105 frames a second (past its first two seconds: the window's start), and once in a normal run. In measure's
+# background jobs (sp, its local).
+PACING=""; PACE_REF=""; PACE_DIPS=0; PACE_TAG=""
+KNOB=""; KNOB_SET=""; KNOB_BOOT=""; SWEEP_SET=""
+# PhxBringup 53: debug.phxscanout_vpos before and after a scenario -> the frames in each sixteenth of the panel's scan,
+# at the three moments it counts ("lines N blank S..E | 16 numbers | 16 | 16"); nothing with an earlier kext
+vpos_diff() {
+    [ -n "$1" ] && [ -n "$2" ] || return 0
+    printf '%s\n%s\n' "$1" "$2" | awk -F' [|] ' 'NR == 1 { for (g = 2; g <= 4; g++) { n = split($g, v, " "); for (i = 1; i <= n; i++) a[g, i] = v[i] } next }
+        { split("x;called;flip_landed;flip_written", name, ";"); print "   panel scan (" $1 "), frames by sixteenth of the scan:"
+          for (g = 2; g <= 4; g++) { n = split($g, v, " "); line = ""; for (i = 1; i <= n; i++) line = line " " (v[i] - a[g, i]); printf "      %-13s%s\n", name[g], line } }'
+}
+pace_sample() {
+    sudo -n sample "$WS" 1 -file "$T/sample-ws-$1.log" >/dev/null 2>&1 & sp="${sp:-} $!"
+    local a; a=$(pgrep -x fpsanim | head -1)
+    [ -n "$a" ] && { sudo -n sample "$a" 1 -file "$T/sample-fpsanim-$1.log" >/dev/null 2>&1 & sp="$sp $!"; }
+}
+pace_probe() {
+    [ "$2" -ge 3 ] || return 0
+    if [ "$3" -lt 105 ]; then
+        [ "$PACE_DIPS" -lt 4 ] && [ "$PACE_TAG" != "$1" ] && { PACE_TAG=$1; PACE_DIPS=$((PACE_DIPS + 1)); pace_sample "dip-$1"; say "   (profiling a dip: $1, second $2, $3 frames)"; }
+    elif [ -z "$PACE_REF" ] && [ "$2" = 4 ]; then PACE_REF=1; pace_sample "normal-$1"; fi
+    return 0
+}
 # one scenario: <tag> <seconds> <profile: 0 none, 1 from the start, 2 from second 10> <command run in the background
 # meanwhile, or "">. Waits only for its own background jobs (a bare `wait` would wait for the sudo keep-alive loop).
 measure() {
-    local tag=$1 s=$2 prof=$3 cmd=$4 a b w0 w1 m0 m1 per="" f0 f1 i job="" sp="" t0
+    local tag=$1 s=$2 prof=$3 cmd=$4 a b w0 w1 m0 m1 per="" f0 f1 i job="" sp="" t0 v0 v1 k0 k1 tper=""
     t0=$(date '+%T')
     stats_req "s-$tag"
     [ -n "$cmd" ] && { bash -c "$cmd" > "$T/cmd-$tag.log" 2>&1 & job=$!; }
@@ -104,11 +153,18 @@ measure() {
         case $tag in launchpad*|minimize) dk=$(pgrep -x Dock | head -1)
             [ -n "$dk" ] && { sudo -n sample "$dk" 5 -file "$T/sample-dock-$tag.log" >/dev/null 2>&1 & sp="$sp $!"; } ;; esac
     fi
-    f0=$(sysctl -n debug.nvaccel_iop_ok 2>/dev/null || echo 0)
+    v0=$(sysctl -n debug.phxscanout_vpos 2>/dev/null)
+    f0=$(sysctl -n debug.nvaccel_iop_ok 2>/dev/null || echo 0); k0=$(sysctl -n debug.phxfb_vbl_n 2>/dev/null || echo 0)
     for i in $(seq 1 "$s"); do
         sleep 1
-        f1=$(sysctl -n debug.nvaccel_iop_ok 2>/dev/null || echo 0); per="$per $((f1 - f0))"; f0=$f1
+        f1=$(sysctl -n debug.nvaccel_iop_ok 2>/dev/null || echo 0); per="$per $((f1 - f0))"
+        if [ -n "$PACING" ]; then
+            k1=$(sysctl -n debug.phxfb_vbl_n 2>/dev/null || echo 0); tper="$tper $((k1 - k0))"; k0=$k1
+            pace_probe "$tag" "$i" $((f1 - f0))
+        fi
+        f0=$f1
     done
+    v1=$(sysctl -n debug.phxscanout_vpos 2>/dev/null)
     stats_req "e-$tag"
     b=$(snap); w1=$(cputime "$WS"); m1=$(sysctl -n debug.nvaccel_iop_copy_us_max 2>/dev/null || echo 0)
     [ -n "$job" ] && wait $job 2>/dev/null
@@ -119,7 +175,13 @@ measure() {
     say "   frames: $fr = $(avg $fr $s 1 %.1f) fps (refresh $(avg $D_phxfb_vbl_n $s 1 %.1f)/s); second by second:$per"
     say "   gaps in refreshes: 1: $D_nvaccel_iop_gap1  2: $D_nvaccel_iop_gap2  3: $D_nvaccel_iop_gap3  4+: $D_nvaccel_iop_gap4; frame start after its tick $(avg $D_nvaccel_iop_phase_us_sum $gaps) ms"
     say "   display pipe: SDMA copy+flip $(avg $D_phxscanout_us_sum $D_phxscanout_copies) ms/frame, of it waiting for the GPU $(avg $D_phxscanout_gpuwait_us $D_phxscanout_copies) ms (late $D_phxscanout_gpulate); dropped busy $D_nvaccel_iop_gpu_busy (still drawn $D_phxscanout_moving), refused $D_nvaccel_iop_gpu_fail, skipped $D_nvaccel_iop_copy_skip"
-    say "   WindowServer: CPU $(awk -v a=${w0:-0} -v b=${w1:-0} -v s=$s 'BEGIN { printf "%.0f", (b - a) / s * 100 }') % of a core, composite marks $D_nvaccel_surface_gpu_marks, waits $D_nvaccel_surface_gpu_waits (timeouts $D_nvaccel_surface_gpu_timeouts), CPU locks $D_nvaccel_surface_pageoffs (waited $D_nvaccel_surface_pageoff_waits); MMHUB flushes $D_phxvcn_sem_miss"
+    say "   WindowServer: CPU $(awk -v a=${w0:-0} -v b=${w1:-0} -v s=$s 'BEGIN { printf "%.0f", (b - a) / s * 100 }') % of a core, composite marks $D_nvaccel_surface_gpu_marks, waits $D_nvaccel_surface_gpu_waits (timeouts $D_nvaccel_surface_gpu_timeouts), CPU locks $D_nvaccel_surface_pageoffs (waited $D_nvaccel_surface_pageoff_waits), frames held for their tick $D_nvaccel_iop_vsync_waits (late $D_nvaccel_iop_vsync_late), ticks late by $(avg $D_phxfb_vbl_late_us_sum $D_phxfb_vbl_n) ms; MMHUB flushes $D_phxvcn_sem_miss"
+    [ -n "$tper" ] && say "   VBL ticks second by second:$tper"
+    if [ -n "$v1" ]; then
+        say "   copied frame, ms: before the lock $(avg $D_phxscanout_lock_us $D_phxscanout_copies), previous flip $(avg $D_phxscanout_flipwait_us $D_phxscanout_copies) ($D_phxscanout_flipwaits of $D_phxscanout_copies frames waited), source $(avg $D_phxscanout_map_us $D_phxscanout_copies), SDMA $(avg $D_phxscanout_sdma_us $D_phxscanout_copies), check $(avg $D_phxscanout_verify_us $D_phxscanout_copies)"
+        vpos_diff "$v0" "$v1" | while IFS= read -r l; do say "$l"; done
+    fi
+    [ -n "$PACING" ] && grep -q '^fpsanim:' "$T/cmd-$tag.log" 2>/dev/null && say "   $(grep '^fpsanim:' "$T/cmd-$tag.log" | head -1 | cut -c1-280)"
     [ "$m1" -gt "$m0" ] && say "   !! a frame copy took $(( m1 / 1000 )) ms (the slowest since boot)"
     [ -s "$T/sample-dock-$tag.log" ] && say "   Dock profile: sample-dock-$tag.log"
     grep -qiE 'execution error|not allowed|not authori|error' "$T/cmd-$tag.log" 2>/dev/null &&
@@ -211,7 +273,7 @@ if [ "$UPMIN" -lt 10 ] && [ -n "${BOOTS:-}" ] && { : > /dev/tty; } 2>/dev/null &
     printf '\n' > /dev/tty
 fi
 UPMIN=999; [ -n "${BOOTS:-}" ] && UPMIN=$(( ( $(date +%s) - BOOTS ) / 60 ))
-[ "$UPMIN" -lt 10 ] && [ "$MODE" != quick ] && [ "$MODE" != ab ] && say "!! measured $UPMIN min after boot: cold shader caches mix in"
+[ "$UPMIN" -lt 10 ] && [ "$MODE" != quick ] && [ "$MODE" != ab ] && [ "$MODE" != pacing ] && say "!! measured $UPMIN min after boot: cold shader caches mix in"
 # Round 83: the same scene in every run, so that rounds compare - other apps hidden (Terminal and Finder stay), three
 # Finder windows of /System/Applications at fixed places; all of it undone after the automatic part. Round 82 showed
 # the open windows moved texture creation alone between 0.17 and 0.64 ms a frame with one and the same plugin.
@@ -333,10 +395,91 @@ marks() {
 if [ "$MODE" = ab ] && ! sysctl -n debug.phx_surfmark >/dev/null 2>&1; then
     say "STOP: this PhxBringup has no debug.phx_surfmark (52+ needed): copy the stick's EFI-Kexts into EFI/OC/Kexts and reboot"; exit 1
 fi
-case $MODE in quick) AUTO_LEN='~1.5 min';; ab) AUTO_LEN='~8 min';; *) AUTO_LEN='~3 min';; esac   # not inside $(): bash 3.2 ends that at the first )
+case $MODE in quick) AUTO_LEN='~1.5 min';; ab) AUTO_LEN='~8 min';; pacing) AUTO_LEN='~3-4 min';; *) AUTO_LEN='~3 min';; esac   # not inside $(): bash 3.2 ends that at the first )
 say "== automatic part: hands off the mouse and keyboard ($AUTO_LEN)"
 scene_up
-if [ "$MODE" = ab ]; then
+# pacing complete / staged: one switch of the frame pacing, set for a pass (finish puts it back as the boot had it)
+knob() {
+    sudo -n sysctl -w "debug.$KNOB=$1" >/dev/null 2>&1 || say "!! could not set debug.$KNOB=$1"
+    KNOB_SET=1; sleep 1
+    say "== debug.$KNOB = $(sysctl -n debug.$KNOB 2>/dev/null) ($(date '+%T'))"; sync
+}
+case ${2:-} in complete) KNOB=nvaccel_iop_vsync;; staged) KNOB=phxfb_vbl_staged;; esac
+# pacing sweep: <handler: 0 none, 1 the display pipe's, 2 IOFramebuffer's> <microseconds late>; off first, so that no tick
+# sees the new handler with the old delay
+vbl_delay() {
+    SWEEP_SET=1
+    sudo -n sysctl -w debug.phxfb_vbl_delay_who=0 >/dev/null 2>&1 && sudo -n sysctl -w debug.phxfb_vbl_delay_us="$2" >/dev/null 2>&1 &&
+        sudo -n sysctl -w debug.phxfb_vbl_delay_who="$1" >/dev/null 2>&1 || say "!! could not set the VBL delay ($1, $2)"
+    sleep 1
+    say "== VBL handler late: $(sysctl -n debug.phxfb_vbl_delay_who 2>/dev/null) (0 none, 1 display pipe, 2 IOFramebuffer) by $(sysctl -n debug.phxfb_vbl_delay_us 2>/dev/null) us ($(date '+%T'))"; sync
+}
+# pacing phase: WindowServer's own lines in the unified log over the last <seconds>, saved as ws-log-<name>.log with the
+# other logs (the query is killed after 40 s: a long one looked like a hang, 2026-10-27)
+ws_log() {
+    local p w
+    log show --last "${2}s" --info --debug --style compact --predicate 'process == "WindowServer"' > "$T/ws-log-$1.raw" 2>/dev/null & p=$!
+    ( sleep 40; kill $p ) >/dev/null 2>&1 & w=$!
+    wait $p 2>/dev/null; kill $w 2>/dev/null
+    tail -2500 "$T/ws-log-$1.raw" > "$T/ws-log-$1.log" 2>/dev/null; rm -f "$T/ws-log-$1.raw"
+    say "   WindowServer's log over those ${2} s: $(wc -l < "$T/ws-log-$1.log" | tr -d ' ') lines kept (ws-log-$1.log)"
+}
+if [ "$MODE" = pacing ] && [ "${2:-}" = phase ]; then
+    [ -x "$ANIM" ] || { say "STOP: no fpsanim"; exit 1; }
+    "$ANIM" 0 vsync 1 2>&1 | grep -q 'link: callback' || { say "STOP: this fpsanim takes no delay (round 95's is needed), or there is no display link"; exit 1; }
+    PACING=1; PACE_DIPS=99; PACE_REF=1
+    say "== composite marks: $(sysctl -n debug.phx_surfmark 2>/dev/null || echo '?'); completion on the tick: $(sysctl -n debug.nvaccel_iop_vsync 2>/dev/null || echo '?'); VBL handler late: $(sysctl -n debug.phxfb_vbl_delay_who 2>/dev/null || echo -)"
+    for d in 0 1 2 3 4 5 6 7; do
+        scene_reset; measure "ph$d" 6 0 "'$ANIM' 8 vsync $d"
+        [ "$d" = 0 ] && ws_log vsync 9
+    done
+    scene_reset; drag_scene ph-drag 0
+    ws_log drag 10
+elif [ "$MODE" = pacing ] && [ "${2:-}" = sweep ]; then
+    [ -x "$ANIM" ] || { say "STOP: no fpsanim"; exit 1; }
+    sysctl -n debug.phxfb_vbl_delay_who >/dev/null 2>&1 || { say "STOP: this PhxAccel has no debug.phxfb_vbl_delay_who (round 94's is needed: go.sh installs it, then reboot)"; exit 1; }
+    "$ANIM" 0 vsync 2>&1 | grep -q 'by vsync' || { say "STOP: this fpsanim has no vsync mode (or no display link)"; exit 1; }
+    PACING=1; PACE_DIPS=99; PACE_REF=1
+    say "== composite marks: $(sysctl -n debug.phx_surfmark 2>/dev/null || echo '?'); completion on the tick: $(sysctl -n debug.nvaccel_iop_vsync 2>/dev/null || echo '?')"
+    for c in "0 0" "1 2000" "2 2000" "1 4000" "2 4000" "1 6000" "2 6000" "0 0"; do
+        w=${c% *}; u=${c#* }
+        vbl_delay "$w" "$u"
+        scene_reset; measure "d$w-$u-vsync" 8 0 "'$ANIM' 10 vsync"
+        scene_reset; measure "d$w-$u-missioncontrol" 8 0 "for i in 1 2; do open -a 'Mission Control'; sleep 2; open -a 'Mission Control'; sleep 1.8; done"
+    done
+    vbl_delay 0 0
+elif [ "$MODE" = pacing ] && [ -n "$KNOB" ]; then
+    [ -x "$ANIM" ] || { say "STOP: no fpsanim"; exit 1; }
+    KNOB_BOOT=$(sysctl -n "debug.$KNOB" 2>/dev/null)
+    [ -n "$KNOB_BOOT" ] || { say "STOP: no debug.$KNOB on this system"; exit 1; }
+    "$ANIM" 0 vsync 2>&1 | grep -q 'by vsync' || { say "STOP: this fpsanim has no vsync mode (or no display link)"; exit 1; }
+    PACING=1; PACE_DIPS=99; PACE_REF=1   # the ticks and fpsanim's line in each pass; no profiles: they would disturb the comparison
+    say "== composite marks: $(sysctl -n debug.phx_surfmark 2>/dev/null || echo '?'); debug.$KNOB at the start: $KNOB_BOOT; comparing 1 and 0"
+    for r in 1 2; do
+        for v in 1 0; do
+            knob $v
+            scene_reset; measure "k$v-$r-vsync" 8 0 "'$ANIM' 10 vsync"
+            scene_reset; measure "k$v-$r-timer" 8 0 "'$ANIM' 10 timer"
+            scene_reset; measure "k$v-$r-missioncontrol" 8 0 "for i in 1 2; do open -a 'Mission Control'; sleep 2; open -a 'Mission Control'; sleep 1.8; done"
+            scene_reset; drag_scene "k$v-$r-drag" 0
+        done
+    done
+    knob "$KNOB_BOOT"
+elif [ "$MODE" = pacing ]; then
+    [ -x "$ANIM" ] || { say "STOP: no fpsanim"; exit 1; }
+    PACING=1
+    say "== composite marks at the start of this test: $(sysctl -n debug.phx_surfmark 2>/dev/null || echo '?')"
+    # an fpsanim from before round 92 ignores the word and runs its timer: said, so that its passes are not read as vsync
+    "$ANIM" 0 vsync 2>&1 | grep -q 'by vsync' || say "!! this fpsanim has no vsync mode (or no display link): the vsync passes below are timer passes"
+    # two display-link passes to each timer pass: the timer's dips are known (round 91), the display link's are the question
+    for i in $(seq 1 4); do
+        scene_reset; measure "pace-t$i" 8 0 "'$ANIM' 10 timer"
+        scene_reset; measure "pace-v$((i * 2 - 1))" 8 0 "'$ANIM' 10 vsync"
+        scene_reset; measure "pace-v$((i * 2))" 8 0 "'$ANIM' 10 vsync"
+    done
+    scene_reset; measure pace-long-v 30 0 "'$ANIM' 32 vsync"
+    scene_reset; measure pace-long-t 30 0 "'$ANIM' 32 timer"
+elif [ "$MODE" = ab ]; then
     AB_CYCLES=2; AB_WHAT=${2:-marks}
     MARKS_BOOT=$(sysctl -n debug.phx_surfmark 2>/dev/null); say "== composite marks at the start of this test: ${MARKS_BOOT:-?}; comparing: $AB_WHAT"
     ab_set 0; scenes warm- 0 $AB_CYCLES

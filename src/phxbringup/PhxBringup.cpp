@@ -23,6 +23,10 @@
 #include <kern/clock.h>
 
 #include "PhxNativeABI.h"
+#define PHX_BO_PERF_NOW() mach_absolute_time()
+#include "PhxBoPerf.h"
+#include "PhxBoDirty.h"
+#include "PhxBoClear.h"
 #define NVRM_SS_KERNEL_ABI
 #include "../phxaccel/nvrm_surfshare_abi.h"
 #include "surfmark_gate.h"
@@ -54,7 +58,117 @@ static void phxRunAtexit() {
 __attribute__((used, section("__DATA,__mod_term_func,mod_term_funcs"))) static void (*const gPhxTerm)() = phxRunAtexit;
 }
 
-#define PHX_KEXT_BUILD 52u
+#define PHX_KEXT_BUILD 58u
+
+// Build55/56 diagnostics retained; build57 adds opt-in full zero-check with mandatory bzero fallback.
+static int gBoProfileMode = 0, gBoProfilePid = 0;
+// Round105: default off; only existing PID-filtered timing mode1 may select this path.
+static int gBoZeroCheck = 0;
+SYSCTL_INT(_debug, OID_AUTO, phxbo_zero_check, CTLFLAG_RW | CTLFLAG_LOCKED, &gBoZeroCheck, 0,
+           "experimental: 1 checks whole private ordinary 4..16MiB BO before omitting redundant bzero; timing PID only");
+SYSCTL_INT(_debug, OID_AUTO, phxbo_profile_mode, CTLFLAG_RW | CTLFLAG_LOCKED, &gBoProfileMode, 0,
+           "BO diagnostics: 0 off, 1 timing, 2 pre-zero audit, 3 dirty-page reuse audit (bzero retained)");
+SYSCTL_INT(_debug, OID_AUTO, phxbo_profile_pid, CTLFLAG_RW | CTLFLAG_LOCKED, &gBoProfilePid, 0,
+           "BO diagnostic caller PID filter; 0 disables all recording");
+enum {
+    kBpCreate, kBpCreateErr, kBpCreateBytes, kBpFree, kBpFreeErr, kBpFreeBytes,
+    kBpAudit, kBpAuditBytes, kBpNonzero,
+    kBpDirtyCaptured, kBpDirtyPages, kBpDirtyRejected, kBpIdentityErrors,
+    kBpPreviousPages, kBpReusedPages, kBpReusedNonzero, kBpDirtySkipped,
+    kBpZeroChecked, kBpZeroSkipped, kBpZeroFallback, kBpZeroLegacy, kBpZeroWrittenBytes,
+    kBpZeroCheckTime, kBpZeroWriteTime,
+    kBpLock, kBpBody, kBpPre, kBpFactory, kBpZero, kBpScan, kBpComplete, kBpRelease, kBpTail, kBpFields
+};
+static const uint64_t kBoProfileBounds[7] = {16384, 262144, 1048576, 4194304, 9437184, 16777216, ~0ull};
+static SInt64 gBoProfile[3][2][4][7][kBpFields], gBoProfileDropped, gBoProfileWriters, gBoProfileSequence;
+static void boProfileNote(const PhxBoPerfOp &op, uint32_t selector, bool success) {
+    OSAddAtomic64(1, &gBoProfileWriters);
+    OSAddAtomic64(1, &gBoProfileSequence);
+    // Reject a visibly changed filter. Configuration/counter snapshots are not transactional;
+    // in-flight calls at control changes are boundary uncertainty (strict probe count checks catch it).
+    if (gBoProfilePid != op.pid || gBoProfileMode != op.mode) {
+        OSAddAtomic64(1, &gBoProfileDropped);
+        OSAddAtomic64(1, &gBoProfileSequence);
+        OSAddAtomic64(-1, &gBoProfileWriters);
+        return;
+    }
+    unsigned bin = 0;
+    while (bin < 6 && op.size > kBoProfileBounds[bin]) bin++;
+    const bool create = selector == PHXN_SEL_BOCREATE;
+    SInt64 *v = gBoProfile[op.mode - 1][create ? 0 : 1][op.kind][bin];
+    OSAddAtomic64(1, &v[create ? (success ? kBpCreate : kBpCreateErr) : (success ? kBpFree : kBpFreeErr)]);
+    if (success) OSAddAtomic64(static_cast<SInt64>(op.size), &v[create ? kBpCreateBytes : kBpFreeBytes]);
+    if (op.audited) {
+        OSAddAtomic64(1, &v[kBpAudit]);
+        OSAddAtomic64(static_cast<SInt64>(op.size), &v[kBpAuditBytes]);
+        if (op.nonzero) OSAddAtomic64(1, &v[kBpNonzero]);
+    }
+    const uint64_t dirty[8] = {op.dirtyCaptured, op.dirtyPages, op.dirtyRejected, op.identityErrors,
+        op.previousPages, op.reusedPages, op.reusedNonzero, op.dirtySkipped};
+    for (unsigned i = 0; i < 8; i++) if (dirty[i]) OSAddAtomic64(static_cast<SInt64>(dirty[i]), &v[kBpDirtyCaptured + i]);
+    const uint64_t clear[7] = {op.zeroChecked, op.zeroSkipped, op.zeroFallback, op.zeroLegacy,
+        op.zeroWrittenBytes, op.zeroCheckTicks, op.zeroWriteTicks};
+    for (unsigned i = 0; i < 7; i++) if (clear[i]) OSAddAtomic64(static_cast<SInt64>(clear[i]), &v[kBpZeroChecked + i]);
+    if (op.mode == 1) {
+        OSAddAtomic64(static_cast<SInt64>(op.lockTicks), &v[kBpLock]);
+        OSAddAtomic64(static_cast<SInt64>(op.bodyTicks), &v[kBpBody]);
+        for (unsigned i = 0; i < kBoStages; i++) OSAddAtomic64(static_cast<SInt64>(op.stage[i]), &v[kBpPre + i]);
+        OSAddAtomic64(static_cast<SInt64>(op.tailTicks), &v[kBpTail]);
+    }
+    OSAddAtomic64(1, &gBoProfileSequence);
+    OSAddAtomic64(-1, &gBoProfileWriters);
+}
+static int phxbo_profile_sysctl SYSCTL_HANDLER_ARGS {
+    // Monotonic, individually atomic counters; NOT a transactionally atomic snapshot.
+    constexpr size_t cap = 262144;
+    char *buf = static_cast<char *>(IOMalloc(cap));
+    if (!buf) return ENOMEM;
+    const uint64_t seq0 = OSAddAtomic64(0, &gBoProfileSequence), writers0 = OSAddAtomic64(0, &gBoProfileWriters);
+    const int pid0 = gBoProfilePid, mode0 = gBoProfileMode;
+    int n = snprintf(buf, cap, "version=3 pid=%d mode=%d dropped=%llu snapshot=non_atomic times=ns\n",
+                     pid0, mode0, static_cast<uint64_t>(OSAddAtomic64(0, &gBoProfileDropped)));
+    const char *const fields[kBpFields] = {"create_ok", "create_err", "create_bytes", "free_ok", "free_err", "free_bytes",
+        "audit_calls", "audit_bytes", "audit_nonzero", "dirty_captured", "dirty_pages", "dirty_rejected", "identity_errors",
+        "previous_pages", "reused_pages", "reused_nonzero", "dirty_skipped",
+        "zero_checked", "zero_skipped", "zero_fallback", "zero_legacy", "zero_written_bytes", "zero_check_ns", "zero_write_ns",
+        "lock_ns", "body_ns", "pre_ns", "factory_ns", "zero_ns",
+        "scan_ns", "complete_ns", "release_ns", "tail_ns"};
+    const char *const kinds[4] = {"vram", "gtt", "host", "unknown"};
+    for (unsigned m = 0; m < 3; m++) for (unsigned op = 0; op < 2; op++)
+      for (unsigned k = 0; k < 4; k++) for (unsigned b = 0; b < 7; b++) {
+        uint64_t value[kBpFields];
+        bool any = false;
+        for (unsigned i = 0; i < kBpFields; i++) {
+            value[i] = static_cast<uint64_t>(OSAddAtomic64(0, &gBoProfile[m][op][k][b][i]));
+            any |= value[i] != 0;
+        }
+        if (!any) continue;
+        n += snprintf(buf + n, cap - n, "mode=%u op=%s kind=%s bin_max=%llu", m + 1, op ? "free" : "create", kinds[k], kBoProfileBounds[b]);
+        for (unsigned i = 0; i < kBpFields && n < static_cast<int>(cap) - 100; i++) {
+            uint64_t out = value[i];
+            if (i >= kBpLock || i == kBpZeroCheckTime || i == kBpZeroWriteTime) absolutetime_to_nanoseconds(value[i], &out);
+            n += snprintf(buf + n, cap - n, " %s=%llu", fields[i], out);
+        }
+        if (n >= static_cast<int>(cap) - 100) { IOFree(buf, cap); return ENOSPC; }
+        n += snprintf(buf + n, cap - n, "\n");
+    }
+    const uint64_t writers1 = OSAddAtomic64(0, &gBoProfileWriters), seq1 = OSAddAtomic64(0, &gBoProfileSequence);
+    if (n >= static_cast<int>(cap) - 300) { IOFree(buf, cap); return ENOSPC; }
+    n += snprintf(buf + n, cap - n, "SNAPSHOT consistent=%u seq_begin=%llu seq_end=%llu active_before=%llu active_after=%llu\n",
+        !writers0 && !writers1 && seq0 == seq1 && pid0 == gBoProfilePid && mode0 == gBoProfileMode ? 1u : 0u,
+        seq0, seq1, writers0, writers1);
+    const int r = SYSCTL_OUT(req, buf, n + 1);
+    IOFree(buf, cap);
+    return r;
+}
+SYSCTL_PROC(_debug, OID_AUTO, phxbo_profile, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
+            nullptr, 0, phxbo_profile_sysctl, "A", "PID-filtered BO diagnostics; cumulative per-mode/class/size bins, non-atomic snapshot");
+
+// Build 54: leaf PTE writes share one clflush per touched 64-byte line. Kept off at boot for this first
+// hardware trial; the round's A/B test enables it and restores the boot setting. 0 is the build-53 loop.
+static int gVmPteBatch = 0;
+SYSCTL_INT(_debug, OID_AUTO, phxvm_pte_batch, CTLFLAG_RW | CTLFLAG_LOCKED, &gVmPteBatch, 0,
+           "leaf PTE clflush: 0 per entry (legacy), nonzero per touched 64-byte line (experimental)");
 
 // debug.phxbos_flush: how a client's BOs are made coherent around each submission and each completed wait.
 // 2 = clflush every line (the bring-up way), 1 = clflushopt (the same lines, pipelined), 0 = none (the GPU maps system
@@ -152,6 +266,30 @@ SYSCTL_QUAD(_debug, OID_AUTO, phxscanout_mismatch, CTLFLAG_RD | CTLFLAG_LOCKED, 
 SYSCTL_STRING(_debug, OID_AUTO, phxscanout_lastbad, CTLFLAG_RD | CTLFLAG_LOCKED, gScanoutLastBad, sizeof(gScanoutLastBad),
               "the last pixel that differed: offset, copied, source");
 SYSCTL_QUAD(_debug, OID_AUTO, phxscanout_busy, CTLFLAG_RD | CTLFLAG_LOCKED, &gScanoutBusy, "frames skipped: the previous flip had not landed yet");
+// Build 53 (W7, measuring only): where a copied frame's time goes. Round 91's frames took 1.9-3.6 ms from call to flip
+// on good passes and 0.6 ms on the passes that ran at 60-100 fps, and a frame's start after its tick plus that time came
+// to ~4.2 ms whatever the start: something at a fixed distance from the tick is waited for. The parts, summed over the
+// frames flipped to (divide by phxscanout_copies), and where the panel's scan was at three moments.
+static SInt64 gScanoutLockUs, gScanoutFlipWaitUs, gScanoutFlipWaits, gScanoutMapUs, gScanoutSdmaUs, gScanoutVerifyUs;
+static constexpr uint32_t kVposBins = 16;
+static SInt64 gScanoutVpos[3][kVposBins];   // the call (lock held), the previous flip seen landed after a wait, this flip written
+static uint32_t gScanoutVTotal, gScanoutVBlank;
+SYSCTL_QUAD(_debug, OID_AUTO, phxscanout_lock_us, CTLFLAG_RD | CTLFLAG_LOCKED, &gScanoutLockUs,
+            "microseconds copied frames spent before they held the copy lock, summed");
+SYSCTL_QUAD(_debug, OID_AUTO, phxscanout_flipwait_us, CTLFLAG_RD | CTLFLAG_LOCKED, &gScanoutFlipWaitUs,
+            "microseconds copied frames waited for the previous flip to land, summed");
+SYSCTL_QUAD(_debug, OID_AUTO, phxscanout_flipwaits, CTLFLAG_RD | CTLFLAG_LOCKED, &gScanoutFlipWaits,
+            "copied frames that found the previous flip still pending");
+SYSCTL_QUAD(_debug, OID_AUTO, phxscanout_map_us, CTLFLAG_RD | CTLFLAG_LOCKED, &gScanoutMapUs,
+            "microseconds copied frames spent finding or mapping their source, summed");
+SYSCTL_QUAD(_debug, OID_AUTO, phxscanout_sdma_us, CTLFLAG_RD | CTLFLAG_LOCKED, &gScanoutSdmaUs,
+            "microseconds the SDMA copies themselves took, kick to fence, summed");
+SYSCTL_QUAD(_debug, OID_AUTO, phxscanout_verify_us, CTLFLAG_RD | CTLFLAG_LOCKED, &gScanoutVerifyUs,
+            "microseconds the 32-pixel checks of copied frames took, summed");
+static int phxscanout_vpos_sysctl SYSCTL_HANDLER_ARGS;
+SYSCTL_PROC(_debug, OID_AUTO, phxscanout_vpos, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, phxscanout_vpos_sysctl, "A",
+            "the panel's scan line, in sixteenths of the frame, when copied frames: were called | saw the previous flip land "
+            "after waiting | wrote their flip");
 static volatile UInt32 gSysctlUp;
 
 // psp_gfx_rb_frame (64 B) — the ring entry the PSP reads. Only 5 fields are set; the rest stay zero
@@ -227,7 +365,7 @@ public:
     uint32_t vcnFirmware() const { return vcnFw; }
     IOReturn gpuSubmitVcn(uint32_t vmid, const uint64_t *ibVa, const uint32_t *ibDw, uint32_t n, uint64_t *seq);
     uint64_t gpuRetired() const;
-    bool gpuSeqDone(uint64_t seq) const;
+    bool gpuSeqDone(uint64_t seq, uint32_t gen = 0) const;
     // Build 36: a finished frame goes to the panel without the CPU (PhxAMDFB calls "phxScanoutCopy": p1 the frame's
     // IOMemoryDescriptor, p2 its byte count, p3 the firmware frame's carve-out offset, p4 uint64_t * for the
     // microseconds it took). Under macOS the display cannot fetch system RAM (DCN 3.5 sends it to an rIOMMU nobody
@@ -314,12 +452,14 @@ private:
         uint32_t ringOff, ringDw, wbOff, fenceOff;
         uint64_t dbByte, wptr, doneEnd;
         uint64_t fseq[64], fend[64];
+        uint32_t fseqGen[64];         // adopt epoch each history entry was submitted under (WAITSEQ token)
         volatile uint32_t head, tail;
     };
     GpuQueue gq[3]{};                 // compute, gfx, VCN (build 42)
     bool vcnHub{false};               // MMHUB carries the client VMIDs too (set when VCN is adopted)
     uint32_t vcnFw{0};
     uint64_t gSeq{0};
+    uint32_t gAdoptGen{0};   // incarnation epoch: bumps on every queue (re-)adopt; WAITSEQ token 0 = legacy
     uint64_t queueFence(const GpuQueue &q) const;
     IOLock *gpuLock{nullptr};
     // One GPUVM context (page tables) per client, and the eight hardware VMIDs lent to contexts at submission time,
@@ -436,6 +576,10 @@ private:
     IOReturn doBoFree(IOExternalMethodArguments *a);
     IOReturn doBoImportHost(IOExternalMethodArguments *a);
     void boRelease(Bo &b);
+    PhxBoPerfOp *boPerfOp{nullptr};  // this call stack, under the per-client lock only
+    PhxBoDirtyState *boDirtyState{nullptr};
+    void boDirtyCapture(Bo &b);
+    void boDirtyAudit(IOBufferMemoryDescriptor *md);
     IOReturn doGemVa(IOExternalMethodArguments *a);
     IOReturn doCtx(IOExternalMethodArguments *a);
     IOReturn doSubmit(IOExternalMethodArguments *a);
@@ -590,7 +734,12 @@ bool PhxBringup::start(IOService *provider) {
 
 void PhxBringup::stop(IOService *provider) {
     if (gSysctlUp) {
+        sysctl_unregister_oid(&sysctl__debug_phxbo_zero_check);
+        sysctl_unregister_oid(&sysctl__debug_phxbo_profile);
+        sysctl_unregister_oid(&sysctl__debug_phxbo_profile_pid);
+        sysctl_unregister_oid(&sysctl__debug_phxbo_profile_mode);
         sysctl_unregister_oid(&sysctl__debug_phxbos_flush);
+        sysctl_unregister_oid(&sysctl__debug_phxvm_pte_batch);
         sysctl_unregister_oid(&sysctl__debug_phxbos_flush_bytes);
         sysctl_unregister_oid(&sysctl__debug_phxvcn_sem_miss);
         sysctl_unregister_oid(&sysctl__debug_phxvcn_ack_miss);
@@ -613,6 +762,13 @@ void PhxBringup::stop(IOService *provider) {
         sysctl_unregister_oid(&sysctl__debug_phxscanout_gpuwait_us);
         sysctl_unregister_oid(&sysctl__debug_phxscanout_gpulate);
         sysctl_unregister_oid(&sysctl__debug_phxscanout_lastbad);
+        sysctl_unregister_oid(&sysctl__debug_phxscanout_lock_us);
+        sysctl_unregister_oid(&sysctl__debug_phxscanout_flipwait_us);
+        sysctl_unregister_oid(&sysctl__debug_phxscanout_flipwaits);
+        sysctl_unregister_oid(&sysctl__debug_phxscanout_map_us);
+        sysctl_unregister_oid(&sysctl__debug_phxscanout_sdma_us);
+        sysctl_unregister_oid(&sysctl__debug_phxscanout_verify_us);
+        sysctl_unregister_oid(&sysctl__debug_phxscanout_vpos);
         sysctl_unregister_oid(&sysctl__debug_phxdmcub);
         sysctl_unregister_oid(&sysctl__debug_phxscanout_selftest);
         gSysctlUp = 0;
@@ -839,6 +995,15 @@ static constexpr uint32_t kInvEng = 17;
 
 static inline void flushLine(const volatile void *p) {
     __asm__ __volatile__("clflush (%0)" ::"r"(p) : "memory");
+}
+
+// Keep only the last dirty leaf line, never a VA-derived range: separate page tables need not be adjacent.
+// Called BEFORE the next write, and with nullptr at loop exit (including partial MAP failure), under gpuLock.
+// vmPte's parent-entry / newly zeroed table flushes remain immediate. This adds no lifetime or TLB shortcut.
+static inline void flushPteLine(uint64_t *&pending, uint64_t *next) {
+    if (pending && (!next || ((reinterpret_cast<uintptr_t>(pending) ^ reinterpret_cast<uintptr_t>(next)) & ~uintptr_t(63))))
+        flushLine(pending);
+    pending = next;
 }
 
 uint64_t *PhxBringup::ptTable(const VmCtx &c, uint64_t phys) const {
@@ -1643,7 +1808,21 @@ IOReturn PhxBringup::adoptQueue(const uint64_t in[6]) {
         fenceOff + 8 > fbAperLen || (dbByte & 7) || dbByte + 8 > doorbellMap->getLength())
         return kIOReturnBadArgument;
     IOLockLock(gpuLock);
+    // One fence word per live queue: two queues may not share (or overlap) an 8-byte fence slot, otherwise a
+    // RELEASE_MEM from one queue can satisfy the other's completion check (COMPLETION_CONTRACT.md, guarantee 1).
+    for (uint32_t oi = 0; oi < 3; oi++) {
+        const GpuQueue &o = gq[oi];
+        if (oi == qi || !o.ready)
+            continue;
+        if (fenceOff < static_cast<uint64_t>(o.fenceOff) + 8 && o.fenceOff < fenceOff + 8) {
+            IOLockUnlock(gpuLock);
+            IOLog("PhxBringup: refused %s queue adopt: fence +0x%llx overlaps live queue %u fence +0x%x\n",
+                  qi ? "gfx" : "compute", fenceOff, oi, o.fenceOff);
+            return kIOReturnBadArgument;
+        }
+    }
     GpuQueue &q = gq[qi];
+    gAdoptGen++;   // new incarnation: retire every outstanding WAITSEQ token
     bzero(&q, sizeof(q));
     q.gfx = qi == 1;
     q.ringOff = static_cast<uint32_t>(ringOff);
@@ -1680,6 +1859,8 @@ IOReturn PhxBringup::vmMap(uint32_t handle, uint64_t va, IOMemoryDescriptor *md,
     VmCtx &c = vm[handle - 1];
     IOReturn r = kIOReturnSuccess;
     IOLockLock(gpuLock);
+    const bool batch = gVmPteBatch != 0;   // choose once per operation, even if the diagnostic sysctl changes
+    uint64_t *pending = nullptr;
     for (uint64_t p = 0; p < size; p += 4096) {
         IOByteCount segLen = 0;
         const addr64_t pa = md->getPhysicalSegment(off + p, &segLen, kIOMemoryMapperNone);
@@ -1688,9 +1869,13 @@ IOReturn PhxBringup::vmMap(uint32_t handle, uint64_t va, IOMemoryDescriptor *md,
             r = pa ? kIOReturnNoMemory : kIOReturnVMError;
             break;
         }
+        if (batch)
+            flushPteLine(pending, pte);
         *pte = (pa & kPtAddrMask) | (readOnly ? kPteSysFlags & ~kPteWrite : kPteSysFlags);
-        flushLine(pte);
+        if (!batch)
+            flushLine(pte);
     }
+    flushPteLine(pending, nullptr);
     if (c.hw)   // an unbound context is flushed when it is next bound
         vmFlushTlb(c.hw);
     IOLockUnlock(gpuLock);
@@ -1702,13 +1887,19 @@ IOReturn PhxBringup::vmUnmap(uint32_t handle, uint64_t va, uint64_t size) {
         return kIOReturnNotReady;
     VmCtx &c = vm[handle - 1];
     IOLockLock(gpuLock);
+    const bool batch = gVmPteBatch != 0;
+    uint64_t *pending = nullptr;
     for (uint64_t p = 0; p < size; p += 4096) {
         uint64_t *pte = vmPte(c, va + p, false);
         if (pte) {
+            if (batch)
+                flushPteLine(pending, pte);
             *pte = 0;
-            flushLine(pte);
+            if (!batch)
+                flushLine(pte);
         }
     }
+    flushPteLine(pending, nullptr);
     if (c.hw)
         vmFlushTlb(c.hw);
     IOLockUnlock(gpuLock);
@@ -1720,9 +1911,24 @@ void PhxBringup::ringPut(GpuQueue &q, uint32_t idx, uint32_t value) {
     *reinterpret_cast<volatile uint32_t *>(fbAper->getVirtualAddress() + q.ringOff + slot * 4) = value;
 }
 
+// The fence is written by the GPU as one 64-bit RELEASE_MEM value, but the CPU may observe it as two 32-bit
+// BAR0 loads. Read hi, lo, hi around a compiler barrier and accept the pair only if hi did not change: a
+// concurrent completion then either yields a consistent snapshot or forces a retry. After a bounded number of
+// retries the observation is declared unstable and 0 is returned, which fails every `fence >= seq` check
+// (fail-closed: no completion is certified; callers may stall, never falsely retire). This detects mid-read
+// change only; it does not by itself prove that BAR0 64-bit loads are atomic/coherent on gfx1150.
 uint64_t PhxBringup::queueFence(const GpuQueue &q) const {
     const volatile uint32_t *f = reinterpret_cast<const volatile uint32_t *>(fbAper->getVirtualAddress() + q.fenceOff);
-    return static_cast<uint64_t>(f[0]) | (static_cast<uint64_t>(f[1]) << 32);
+    for (int i = 0; i < 4; i++) {
+        const uint32_t hi1 = f[1];
+        __asm__ __volatile__("" ::: "memory");
+        const uint32_t lo = f[0];
+        __asm__ __volatile__("" ::: "memory");
+        const uint32_t hi2 = f[1];
+        if (hi1 == hi2)
+            return static_cast<uint64_t>(lo) | (static_cast<uint64_t>(hi1) << 32);
+    }
+    return 0;
 }
 
 // Everything up to the returned sequence has finished: the oldest submission still running on any queue, minus one.
@@ -1750,8 +1956,14 @@ uint64_t PhxBringup::gpuRetired() const {
 // r is done) stays the answer for releasing VMIDs and page tables; with it alone a hung gfx job made every later compute
 // fence look unsignalled too (try6/try7: vkprobe on the compute queue timed out behind kexttest's stuck gfx IB).
 // Only sequences already handed back by gpuSubmit are asked for: those are in a queue's history or retired from it.
-bool PhxBringup::gpuSeqDone(uint64_t seq) const {
-    if (seq <= gpuRetired())
+// gen is the incarnation token from WAITSEQ in[2]: 0 keeps the legacy answer below. A nonzero token is certified only
+// if it equals the current adopt epoch gAdoptGen *and* the sequence still has a live history entry stamped with that
+// same epoch (fseqGen) *and* its fence is past it. There is no fallback: a seq retired or evicted before the last
+// adopt, or a token from any earlier epoch, is not certified for a token holder (fail-closed).
+bool PhxBringup::gpuSeqDone(uint64_t seq, uint32_t gen) const {
+    if (gen != 0 && gen != gAdoptGen)
+        return false;   // a token from before the last adopt never certifies work
+    if (gen == 0 && seq <= gpuRetired())
         return true;
     for (const GpuQueue &q : gq) {
         if (!q.ready)
@@ -1759,9 +1971,9 @@ bool PhxBringup::gpuSeqDone(uint64_t seq) const {
         const uint32_t tail = q.tail;
         for (uint32_t i = q.head; i != tail; i++)
             if (q.fseq[i & 63] == seq)
-                return queueFence(q) >= seq;
+                return (gen == 0 || q.fseqGen[i & 63] == gen) && queueFence(q) >= seq;
     }
-    return seq <= gSeq;
+    return gen == 0 && seq <= gSeq;
 }
 
 IOReturn PhxBringup::gpuSubmit(uint32_t handle, bool gfx, const uint64_t *ibVa, const uint32_t *ibDw, uint32_t n, uint64_t *seqOut) {
@@ -1824,6 +2036,7 @@ IOReturn PhxBringup::gpuSubmit(uint32_t handle, bool gfx, const uint64_t *ibVa, 
     ringPut(q, k++, 0);
     q.wptr += k;
     q.fseq[q.tail & 63] = seq;
+    q.fseqGen[q.tail & 63] = gAdoptGen;
     q.fend[q.tail & 63] = q.wptr;
     __asm__ __volatile__("" ::: "memory");
     q.tail = q.tail + 1;
@@ -1885,6 +2098,7 @@ IOReturn PhxBringup::adoptVcn(const uint64_t in[5]) {
         (fenceOff & 7) || fenceOff + 8 > fbAperLen || wptr >= ringDw)
         return kIOReturnBadArgument;
     IOLockLock(gpuLock);
+    gAdoptGen++;   // new incarnation: retire every outstanding WAITSEQ token
     bzero(&q, sizeof(q));
     q.vcn = true;
     q.ringOff = static_cast<uint32_t>(ringOff);
@@ -1985,6 +2199,9 @@ constexpr uint32_t rSdF32Cntl = RDNA3_GC_SEG1 + 0x589a, rGrbmSoftReset = RDNA3_G
 // DCN 3.5 pipe 0 (DCN base 2)
 constexpr uint32_t rHubpCntl = RDNA3_DCN_SEG2 + 0x5f3, rHubpViewport = RDNA3_DCN_SEG2 + 0x5ea, rHubpPitch = RDNA3_DCN_SEG2 + 0x607;
 constexpr uint32_t rSurfAddr = RDNA3_DCN_SEG2 + 0x60a, rSurfAddrHi = RDNA3_DCN_SEG2 + 0x60b, rFlipCntl = RDNA3_DCN_SEG2 + 0x61b;
+// DCN 3.5 OTG0, read only: V_TOTAL, V_BLANK_START_END, STATUS_POSITION (the scan's line in bits 14:0; a plain status
+// register, the one Linux reads for the scan-out position)
+constexpr uint32_t rOtgVTotal = RDNA3_DCN_SEG2 + 0x1b2f, rOtgVBlank = RDNA3_DCN_SEG2 + 0x1b38, rOtgPos = RDNA3_DCN_SEG2 + 0x1b4a;
 // the carve-out the copies use (below 200 MiB so the BAR reaches it; nothing else lives there: fw_buf ends at 80 MiB,
 // the TMR sits 512 MiB below the top). mesboot sdmatest refuses to run while queue 0 is enabled.
 constexpr uint64_t kSdRingOff = 0x6000000ull, kSdWbOff = 0x6010000ull, kSdIbOff = 0x6020000ull, kSdTestOff = 0x6100000ull;
@@ -2003,6 +2220,18 @@ static int phxscanout_selftest_sysctl SYSCTL_HANDLER_ARGS {
     if (v == 1 && gBringup)
         gScanoutSelftestRes = gBringup->scanoutSelftest();
     return 0;
+}
+
+static int phxscanout_vpos_sysctl SYSCTL_HANDLER_ARGS {
+    char buf[1100];
+    int n = snprintf(buf, sizeof(buf), "lines %u blank %u..%u |", gScanoutVTotal, gScanoutVBlank & 0x7fff, (gScanoutVBlank >> 16) & 0x7fff);
+    for (uint32_t k = 0; k < 3; k++) {
+        for (uint32_t i = 0; i < kVposBins && n < static_cast<int>(sizeof(buf)) - 24; i++)
+            n += snprintf(buf + n, sizeof(buf) - n, " %lld", gScanoutVpos[k][i]);
+        if (k < 2 && n < static_cast<int>(sizeof(buf)) - 4)
+            n += snprintf(buf + n, sizeof(buf) - n, " |");
+    }
+    return SYSCTL_OUT(req, buf, strlen(buf) + 1);
 }
 
 static void scanoutState(const char *s) {
@@ -2280,6 +2509,15 @@ IOReturn PhxBringup::scanoutCopy(IOMemoryDescriptor *src, uint64_t bytes, uint64
     faultPoll(4);
     faultEvent(kEvScanout, 3, 0, 0, 0, 0, bytes, gopOffIn);
     IOLockLock(blitLock);
+    // build 53: this frame's parts (mach time) and scan positions, added to the counters only if it is flipped to
+    uint64_t part[5] = {mach_absolute_time() - t0, 0, 0, 0, 0};   // lock, flip wait, source, SDMA, check
+    uint32_t vbin[3] = {kVposBins, kVposBins, kVposBins};
+    const uint32_t vtotal = (rreg(rOtgVTotal) & 0x7fff) + 1, vblank = rreg(rOtgVBlank);
+    auto scanBin = [&]() -> uint32_t {
+        const uint32_t b = (rreg(rOtgPos) & 0x7fff) * kVposBins / vtotal;
+        return b < kVposBins ? b : kVposBins - 1;
+    };
+    vbin[0] = scanBin();
     IOReturn r = kIOReturnSuccess;
     if (!blitSetup() || !scanSetup(bytes, gopOffIn))
         r = kIOReturnNotReady;
@@ -2289,11 +2527,16 @@ IOReturn PhxBringup::scanoutCopy(IOMemoryDescriptor *src, uint64_t bytes, uint64
     // the buffer to fill must not be the one on the panel: the last flip has to have landed (SURFACE_FLIP_PENDING)
     const int back = scanFront == 0 ? 1 : 0;
     if (r == kIOReturnSuccess) {
+        const uint64_t f0 = mach_absolute_time();
+        const bool pending = rreg(rFlipCntl) & 0x100u;
         for (int i = 0; i < 500 && (rreg(rFlipCntl) & 0x100u); i++)
             IODelay(50);
         if (rreg(rFlipCntl) & 0x100u) {
             OSAddAtomic64(1, &gScanoutBusy);
             r = kIOReturnBusy;
+        } else if (pending) {
+            part[1] = mach_absolute_time() - f0;
+            vbin[1] = scanBin();
         }
     }
     // The frame must be finished: WindowServer hands it over once its composite is submitted, not done (the plugin's
@@ -2312,6 +2555,7 @@ IOReturn PhxBringup::scanoutCopy(IOMemoryDescriptor *src, uint64_t bytes, uint64
         OSAddAtomic64(static_cast<SInt64>(wns / 1000), &gScanoutGpuWaitUs);
     }
     // the frame: a slot it already has, else the least recently used one
+    const uint64_t m0 = mach_absolute_time();
     const uint64_t srcSpan = round_page_64(bytes);
     uint32_t slot = kBlitSlots;
     if (r == kIOReturnSuccess) {
@@ -2352,7 +2596,9 @@ IOReturn PhxBringup::scanoutCopy(IOMemoryDescriptor *src, uint64_t bytes, uint64
         if (r == kIOReturnSuccess)
             blitSrc[slot].lastUse = ++blitTick;
     }
+    part[2] = mach_absolute_time() - m0;
     if (r == kIOReturnSuccess) {   // COPY_LINEAR frame -> back buffer, one packet (up to 1 GiB)
+        const uint64_t s0 = mach_absolute_time();
         const uint64_t sv = kBlitSrcVa + slot * kBlitSlotSpan, dv = kSdVaBuf[back];
         const uint32_t ib[8] = {1u, static_cast<uint32_t>(bytes - 1), 0, static_cast<uint32_t>(sv), static_cast<uint32_t>(sv >> 32),
                                 static_cast<uint32_t>(dv), static_cast<uint32_t>(dv >> 32), 0};
@@ -2360,7 +2606,9 @@ IOReturn PhxBringup::scanoutCopy(IOMemoryDescriptor *src, uint64_t bytes, uint64
             vram32(kSdIbOff + i * 4) = ib[i];
         if (sdRun(8, 50) != kIOReturnSuccess)
             r = blitFail("an SDMA copy timed out", kIOReturnTimeout);
+        part[3] = mach_absolute_time() - s0;
     }
+    const uint64_t c0 = mach_absolute_time();
     // 32 pixels of the copy against the frame, read now through the caller's mapping (lines flushed first), before
     // anyone sees it. A pixel that differs is read again: if the frame itself changed meanwhile, the GPU is still
     // drawing it - dropped, not counted against SDMA; if not, the copy is wrong - dropped, and eight in a row switch
@@ -2398,7 +2646,9 @@ IOReturn PhxBringup::scanoutCopy(IOMemoryDescriptor *src, uint64_t bytes, uint64
         if (r == kIOReturnSuccess)
             badRun = 0;
     }
+    part[4] = mach_absolute_time() - c0;
     if (r == kIOReturnSuccess) {   // flip: latched at the next vblank (DCSURF_FLIP_CONTROL.SURFACE_FLIP_TYPE 0)
+        vbin[2] = scanBin();
         const uint64_t mc = ((static_cast<uint64_t>(gopHi & 0xffff) << 32) | gopLo) - gopOff + kScanBufOff[back];
         wreg(rSurfAddrHi, static_cast<uint32_t>(mc >> 32));
         wreg(rSurfAddr, static_cast<uint32_t>(mc));
@@ -2413,6 +2663,19 @@ IOReturn PhxBringup::scanoutCopy(IOMemoryDescriptor *src, uint64_t bytes, uint64
     if (r == kIOReturnSuccess) {
         OSAddAtomic64(1, &gScanoutCopies);
         OSAddAtomic64(static_cast<SInt64>(ns / 1000), &gScanoutUsSum);
+        SInt64 *const sum[5] = {&gScanoutLockUs, &gScanoutFlipWaitUs, &gScanoutMapUs, &gScanoutSdmaUs, &gScanoutVerifyUs};
+        for (uint32_t i = 0; i < 5; i++) {
+            uint64_t pns = 0;
+            absolutetime_to_nanoseconds(part[i], &pns);
+            OSAddAtomic64(static_cast<SInt64>(pns / 1000), sum[i]);
+        }
+        if (vbin[1] < kVposBins)
+            OSAddAtomic64(1, &gScanoutFlipWaits);
+        for (uint32_t k = 0; k < 3; k++)
+            if (vbin[k] < kVposBins)
+                OSAddAtomic64(1, &gScanoutVpos[k][vbin[k]]);
+        gScanoutVTotal = vtotal;
+        gScanoutVBlank = vblank;
     }
     return r;
 }
@@ -2885,7 +3148,12 @@ IOReturn PhxBringup::newUserClient(task_t owningTask, void *securityID, UInt32 t
     // the sysctls go up with the first client, from user space, rather than in start(): the bootloader injects this
     // kext into the boot collection, and it starts long before the rest of BSD
     if (!gSysctlUp && OSCompareAndSwap(0, 1, &gSysctlUp)) {
+        sysctl_register_oid(&sysctl__debug_phxbo_zero_check);
+        sysctl_register_oid(&sysctl__debug_phxbo_profile_mode);
+        sysctl_register_oid(&sysctl__debug_phxbo_profile_pid);
+        sysctl_register_oid(&sysctl__debug_phxbo_profile);
         sysctl_register_oid(&sysctl__debug_phxbos_flush);
+        sysctl_register_oid(&sysctl__debug_phxvm_pte_batch);
         sysctl_register_oid(&sysctl__debug_phxbos_flush_bytes);
         sysctl_register_oid(&sysctl__debug_phxvcn_sem_miss);
         sysctl_register_oid(&sysctl__debug_phxvcn_ack_miss);
@@ -2908,6 +3176,13 @@ IOReturn PhxBringup::newUserClient(task_t owningTask, void *securityID, UInt32 t
         sysctl_register_oid(&sysctl__debug_phxscanout_gpuwait_us);
         sysctl_register_oid(&sysctl__debug_phxscanout_gpulate);
         sysctl_register_oid(&sysctl__debug_phxscanout_lastbad);
+        sysctl_register_oid(&sysctl__debug_phxscanout_lock_us);
+        sysctl_register_oid(&sysctl__debug_phxscanout_flipwait_us);
+        sysctl_register_oid(&sysctl__debug_phxscanout_flipwaits);
+        sysctl_register_oid(&sysctl__debug_phxscanout_map_us);
+        sysctl_register_oid(&sysctl__debug_phxscanout_sdma_us);
+        sysctl_register_oid(&sysctl__debug_phxscanout_verify_us);
+        sysctl_register_oid(&sysctl__debug_phxscanout_vpos);
         sysctl_register_oid(&sysctl__debug_phxdmcub);
         sysctl_register_oid(&sysctl__debug_phxscanout_selftest);
     }
@@ -2984,6 +3259,11 @@ void IOAccelPhxNativeClient::free() {
         vmid = 0;
     }
     freeAll();
+    if (boDirtyState) {
+        boDirtyState->reset(0);
+        IOFree(boDirtyState, sizeof(*boDirtyState));
+        boDirtyState = nullptr;
+    }
     if (sessionClaimed && owner)
         owner->releaseSession();
     if (bos)
@@ -3028,7 +3308,20 @@ IOReturn IOAccelPhxNativeClient::externalMethod(uint32_t selector, IOExternalMet
     if (selector == PHXN_SEL_SURFMARK)   // no client state: passed on to PhxAccel without the lock
         return doSurfMark(a);
 
+    PhxBoPerfOp profile;
+    const int mode = gBoProfileMode, pid = gBoProfilePid;
+    if ((selector == PHXN_SEL_BOCREATE || selector == PHXN_SEL_BOFREE) &&
+        (mode == 1 || mode == 2 || mode == 3) && pid > 0 && proc_selfpid() == pid) {
+        profile.mode = mode;
+        profile.pid = pid;
+    }
+    const uint64_t lockStart = profile.mode == 1 ? mach_absolute_time() : 0;
     IOLockLock(lock);
+    if (profile.mode == 1) {
+        profile.start = profile.last = mach_absolute_time();
+        profile.lockTicks = profile.start - lockStart;
+    }
+    boPerfOp = profile.mode ? &profile : nullptr;
     IOReturn r;
     if (selector != PHXN_SEL_HELLO && !hello) {
         r = kIOReturnNotReady;
@@ -3061,6 +3354,11 @@ IOReturn IOAccelPhxNativeClient::externalMethod(uint32_t selector, IOExternalMet
         default:                 r = kIOReturnBadArgument; break;
         }
     }
+    boPerfOp = nullptr;
+    if (profile.mode) {
+        profile.finish(profile.mode == 1 ? mach_absolute_time() : 0);
+        boProfileNote(profile, selector, r == kIOReturnSuccess);
+    }
     IOLockUnlock(lock);
     return r;
 }
@@ -3088,6 +3386,7 @@ IOReturn IOAccelPhxNativeClient::doQueryInfo(IOExternalMethodArguments *a) {
     inf.abi_version = PHXN_ABI_VERSION;
     inf.kext_build = PHX_KEXT_BUILD;
     inf.reserved[2] = PHXN_ABI_MINOR;
+    inf.reserved[3] = owner->gAdoptGen;
     inf.flags = PHXN_INFO_S1B_POSITIVE | PHXN_INFO_NATIVE_BOOT;
     if (owner->vcnReady()) {
         inf.flags |= PHXN_INFO_VCN;
@@ -3144,6 +3443,7 @@ IOReturn IOAccelPhxNativeClient::doBoCreate(IOExternalMethodArguments *a) {
     if (size == 0)
         return kIOReturnBadArgument;
     size = (size + 4095) & ~4095ull;
+    if (boPerfOp) boPerfOp->size = size;
     uint64_t align = in->alignment;
     if (align && ((align & (align - 1)) || align > (2ull << 20)))
         return kIOReturnBadArgument;
@@ -3189,11 +3489,37 @@ IOReturn IOAccelPhxNativeClient::doBoCreate(IOExternalMethodArguments *a) {
     // (XNU allocates an alignment above the page size with kmem_alloc_contig): once memory was fragmented, every
     // buffer of 8 MiB or more failed after a 400 ms search, and each Metal app spent ~0.8 s at launch (2026-10-21).
     (void)align;
+    if (boPerfOp) {
+        boPerfOp->kind = domain == 2 ? 1 : 0;
+        boPerfOp->edge(kBoPre);
+    }
     IOBufferMemoryDescriptor *md = IOBufferMemoryDescriptor::inTaskWithOptions(
         kernel_task, kIODirectionInOut | kIOMemoryKernelUserShared, size, PAGE_SIZE);
+    if (boPerfOp) boPerfOp->edge(kBoFactory);
     if (!md)
         return kIOReturnNoMemory;
-    bzero(md->getBytesNoCopy(), size);
+    if (boPerfOp && boPerfOp->mode == 2) boPerfOp->audit(md->getBytesNoCopy());
+    if (boPerfOp && boPerfOp->mode == 3) boDirtyAudit(md);
+    bool skipZero = false;
+    if (boPerfOp && boPerfOp->mode == 1) {
+        if (gBoZeroCheck == 1 && size >= (4ull << 20) && size <= (16ull << 20) && !(bits & PHXN_PLACED_HI_POOL)) {
+            const uint64_t begin = mach_absolute_time();
+            skipZero = phxBoAllZero(md->getBytesNoCopy(), size);
+            boPerfOp->zeroCheckTicks = mach_absolute_time() - begin;
+            boPerfOp->zeroChecked = 1;
+            boPerfOp->zeroSkipped = skipZero ? 1 : 0;
+            boPerfOp->zeroFallback = skipZero ? 0 : 1;
+        } else boPerfOp->zeroLegacy = 1;
+    }
+    if (!skipZero) {
+        const uint64_t begin = boPerfOp && boPerfOp->mode == 1 ? mach_absolute_time() : 0;
+        bzero(md->getBytesNoCopy(), size);
+        if (boPerfOp && boPerfOp->mode == 1) {
+            boPerfOp->zeroWriteTicks = mach_absolute_time() - begin;
+            boPerfOp->zeroWrittenBytes = size;
+        }
+    }
+    if (boPerfOp) boPerfOp->edge(kBoZero);
     *pool += size;
     bos[h] = Bo{md, size, domain, bits, static_cast<uint8_t *>(md->getBytesNoCopy()), false};
     a->scalarOutput[0] = h;
@@ -3210,6 +3536,10 @@ IOReturn IOAccelPhxNativeClient::doBoFree(IOExternalMethodArguments *a) {
     Bo *b = findBo(h);
     if (!b)
         return kIOReturnNotFound;
+    if (boPerfOp) {
+        boPerfOp->size = b->size;
+        boPerfOp->kind = b->host ? 2 : b->domain == 2 ? 1 : 0;
+    }
     for (int i = 0; i < kMaxMaps; i++)
         if (maps[i].used && maps[i].handle == h)
             maps[i].used = false;
@@ -3221,14 +3551,77 @@ IOReturn IOAccelPhxNativeClient::doBoFree(IOExternalMethodArguments *a) {
         hiUsed -= b->size;
     else
         visUsed -= b->size;
+    if (boPerfOp) boPerfOp->edge(kBoScan);
+    if (boPerfOp && boPerfOp->mode == 3) boDirtyCapture(*b);
     boRelease(*b);
     return kIOReturnSuccess;
 }
 
+// Mode 3 never changes allocation/zeroing/release. Only this client's previous confirmed-dirty
+// identities are remembered; no descriptor/page retain, mapping or dereference after free.
+void IOAccelPhxNativeClient::boDirtyCapture(Bo &b) {
+    PhxBoPerfOp &op = *boPerfOp;
+    if (boDirtyState) boDirtyState->valid = false;
+    if (b.host || !b.kva || !b.size || b.size > PhxBoDirtyState::kMaxBytes || (b.size & 4095)) {
+        op.dirtySkipped = 1;
+        return;
+    }
+    const volatile uint8_t *v = b.kva;
+    const uint8_t pattern = v[0];
+    if (pattern != 0xa5 && pattern != 0x5a) { op.dirtyRejected = 1; return; }
+    uint8_t different = 0;
+    for (uint64_t i = 0; i < b.size; i++) different |= v[i] ^ pattern;
+    if (different) { op.dirtyRejected = 1; return; }
+    if (!boDirtyState) boDirtyState = static_cast<PhxBoDirtyState *>(IOMallocZero(sizeof(PhxBoDirtyState)));
+    if (!boDirtyState) { op.identityErrors = 1; return; }
+    boDirtyState->reset(op.pid);
+    for (uint64_t p = 0; p < b.size; p += 4096) {
+        IOByteCount len = 0;
+        const addr64_t pa = b.md->getPhysicalSegment(p, &len, kIOMemoryMapperNone);
+        if (!pa || (pa & 4095) || len < 4096 || !boDirtyState->insert(pa)) {
+            op.identityErrors++;
+            return;
+        }
+    }
+    boDirtyState->valid = true;
+    op.dirtyCaptured = 1;
+    op.dirtyPages = boDirtyState->count;
+}
+
+void IOAccelPhxNativeClient::boDirtyAudit(IOBufferMemoryDescriptor *md) {
+    PhxBoPerfOp &op = *boPerfOp;
+    const bool candidate = boDirtyState && boDirtyState->valid && boDirtyState->pid == op.pid;
+    if (candidate) op.previousPages = boDirtyState->count;
+    if (boDirtyState) boDirtyState->valid = false; // consumed by this allocation, even if it fails the audit
+    if (!op.size || op.size > PhxBoDirtyState::kMaxBytes || (op.size & 4095)) {
+        op.dirtySkipped = 1;
+        return;
+    }
+    const void *bytes = md->getBytesNoCopy();
+    op.audit(bytes);
+    if (!candidate) return;
+    const volatile uint8_t *v = static_cast<const volatile uint8_t *>(bytes);
+    for (uint64_t p = 0; p < op.size; p += 4096) {
+        IOByteCount len = 0;
+        const addr64_t pa = md->getPhysicalSegment(p, &len, kIOMemoryMapperNone);
+        if (!pa || (pa & 4095) || len < 4096) { op.identityErrors++; continue; }
+        if (!boDirtyState->contains(pa)) continue;
+        op.reusedPages++;
+        if (op.nonzero) {
+            uint8_t any = 0;
+            for (unsigned i = 0; i < 4096; i++) any |= v[p + i];
+            if (any) op.reusedNonzero++;
+        }
+    }
+}
+
 void IOAccelPhxNativeClient::boRelease(Bo &b) {
-    if (b.host)
+    if (b.host) {
         b.md->complete();
+        if (boPerfOp) boPerfOp->edge(kBoComplete);
+    }
     b.md->release();
+    if (boPerfOp) boPerfOp->edge(kBoRelease);
     b = Bo{};
 }
 
@@ -3808,6 +4201,7 @@ IOReturn IOAccelPhxNativeClient::doWaitSeq(IOExternalMethodArguments *a) {
         return kIOReturnBadArgument;
     IOLockLock(lock);
     uint64_t target = a->scalarInput[0];
+    const uint32_t gen = static_cast<uint32_t>(a->scalarInput[2]);   // 0 = legacy, else the adopt epoch from QUERYINFO
     const uint64_t em = emitted;
     IOLockUnlock(lock);
     if (target == PHXN_SEQ_LAST)
@@ -3819,10 +4213,10 @@ IOReturn IOAccelPhxNativeClient::doWaitSeq(IOExternalMethodArguments *a) {
         uint64_t timeout = a->scalarInput[1];
         if (timeout > PHXN_WAIT_CAP_NS)
             timeout = PHXN_WAIT_CAP_NS;
-        bool done = owner->gpuSeqDone(target);
+        bool done = owner->gpuSeqDone(target, gen);
         for (uint64_t waited = 0; !done && waited < timeout; waited += 100000) {
             IODelay(100);
-            done = owner->gpuSeqDone(target);
+            done = owner->gpuSeqDone(target, gen);
         }
         owner->faultPoll(3);
         const uint64_t retired = owner->gpuRetired();   // still "all up to here", for the client's bookkeeping
@@ -3831,7 +4225,7 @@ IOReturn IOAccelPhxNativeClient::doWaitSeq(IOExternalMethodArguments *a) {
             // client (WindowServer) freed a BO mid-flush and the walk dereferenced its NULL descriptor (panic 2026-10-20)
             IOLockLock(lock);
             flushBos();
-            if (pendFenceSeq && owner->gpuSeqDone(pendFenceSeq)) {
+            if (pendFenceSeq && owner->gpuSeqDone(pendFenceSeq, gen)) {
                 Bo *fb = findBo(pendFenceHandle);
                 if (fb && fb->kva && pendFenceOffset + 8 <= fb->size)
                     bcopy(&pendFenceSeq, fb->kva + pendFenceOffset, 8);

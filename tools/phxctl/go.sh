@@ -10,7 +10,11 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 G=/Users/Shared/gpu
 [ "$(id -u)" != 0 ] || { echo "run it without sudo (it asks for the password itself)"; exit 1; }
 say() { echo "== $*"; }
-[ -e ~/Desktop/nullarc ] || { ln -s "$HERE" ~/Desktop/nullarc && say "link on the Desktop: ~/Desktop/nullarc"; }
+# a link left from another volume (the USB stick, before the folder moved to the boot partition) is pointed here; run
+# through the link itself, both sides resolve to the same folder and it stays
+REAL=$(cd "$HERE" && pwd -P)
+[ -L ~/Desktop/nullarc ] && [ "$(cd ~/Desktop/nullarc 2>/dev/null && pwd -P)" != "$REAL" ] && rm -f ~/Desktop/nullarc
+[ -e ~/Desktop/nullarc ] || { ln -s "$REAL" ~/Desktop/nullarc && say "link on the Desktop: ~/Desktop/nullarc"; }
 sudo -v || exit 1
 ( while sleep 50; do sudo -n true 2>/dev/null || exit; done ) >/dev/null 2>&1 & KEEP=$!
 trap 'kill $KEEP 2>/dev/null' EXIT

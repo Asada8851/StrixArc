@@ -62,6 +62,9 @@ clang $UCF -I"$ROOT/src/phxbringup" -I"$ROOT/src/amd" "$ROOT/tools/vcnjob/vcnjob
 # hostimport_probe: which kinds of memory PhxBringup takes as a host import (W0b)
 clang $UCF -I"$ROOT/src/phxbringup" "$ROOT/tools/hostimport_probe/hostimport_probe.c" -framework IOKit -framework IOSurface \
     -framework CoreFoundation -o "$OUT/hostimport_probe"
+# fpsanim: the moving square ws_perf and fps_check count frames of (timer or display-link paced; availability.c: its
+# @available needs the runtime call upstream clang does not bring)
+clang $UCF -fobjc-arc "$ROOT/tools/fpsanim/fpsanim.m" "$ROOT/tools/cross/availability.c" -framework Cocoa -framework QuartzCore -o "$OUT/fpsanim"
 # uiauto: the input events ws_perf repeats (a Launchpad folder opened and closed)
 clang $UCF "$ROOT/tools/uiauto/uiauto.c" -framework ApplicationServices -o "$OUT/uiauto"
 # surfkeep_test: the plugin's IOSurface wrapper tables against Foundation (go.sh runs it before installing a plugin build)
@@ -73,4 +76,4 @@ VKH=$OBJ/vkinclude; mkdir -p "$VKH"
 for d in vulkan vk_video; do [ -d /usr/include/$d ] && ln -sfn /usr/include/$d "$VKH/$d"; done
 if [ -e "$VKH/vulkan/vulkan.h" ]; then clang $UCF -I"$VKH" "$ROOT/tools/vkvideo/vkvideo.c" -o "$OUT/vkvideo"
 else echo "no /usr/include/vulkan: vkvideo not built"; fi
-echo "built: $OUT/PhxBringup.kext $OUT/PhxAccel.kext $OUT/mesboot $OUT/yuvprobe $OUT/vcnjob $OUT/hostimport_probe $OUT/surfkeep_test $OUT/uiauto $OUT/vkvideo"
+echo "built: $OUT/PhxBringup.kext $OUT/PhxAccel.kext $OUT/mesboot $OUT/yuvprobe $OUT/vcnjob $OUT/hostimport_probe $OUT/surfkeep_test $OUT/uiauto $OUT/fpsanim $OUT/vkvideo"

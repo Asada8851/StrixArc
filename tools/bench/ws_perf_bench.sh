@@ -31,9 +31,15 @@ case "\$2" in
   debug.phxfb_vbl_n) echo \$(( ms * 124 / 1000 ));;
   debug.phxscanout_us_sum) echo \$(( ms * 120 / 1000 * 2800 ));;
   debug.phxscanout_gpuwait_us) echo \$(( ms * 120 / 1000 * 10 ));;
+  debug.phxscanout_lock_us|debug.phxscanout_map_us|debug.phxscanout_verify_us) [ -n "\${FAKE_NO53:-}" ] && exit 1; echo \$(( ms * 120 / 1000 * 20 ));;
+  debug.phxscanout_flipwait_us) [ -n "\${FAKE_NO53:-}" ] && exit 1; echo \$(( ms * 120 / 1000 * 1900 ));;
+  debug.phxscanout_flipwaits) [ -n "\${FAKE_NO53:-}" ] && exit 1; echo \$(( ms * 100 / 1000 ));;
+  debug.phxscanout_sdma_us) [ -n "\${FAKE_NO53:-}" ] && exit 1; echo \$(( ms * 120 / 1000 * 600 ));;
+  debug.phxscanout_vpos) [ -n "\${FAKE_NO53:-}" ] && exit 1; echo "lines 1982 blank 1922..2 | \$(( ms / 10 )) 0 0 0 0 0 0 0 0 0 0 0 0 0 0 7 | 0 \$(( ms / 20 )) 0 0 0 0 0 0 0 0 0 0 0 0 0 0 | 0 0 \$(( ms / 10 )) 0 0 0 0 0 0 0 0 0 0 0 0 0";;
   debug.nvaccel_iop_phase_us_sum) echo \$(( ms * 120 / 1000 * 1600 ));;
   debug.nvaccel_iop_copy_us_max) echo 7444;;
   debug.nvaccel_iop_vsync|debug.nvaccel_iop_gpucopy) echo 1;;
+  debug.phxfb_vbl_delay_who|debug.phxfb_vbl_delay_us) [ -n "\${FAKE_NO94:-}" ] && exit 1; echo 0;;
   debug.phxscanout_state) echo on;;
   debug.phxvm_faults) printf 'GPU VM faults since boot: 2 (status now 0x00000000); the last 2 below\nexact mode (debug.phxvm_fault_sync): 900 gfx submissions waited for, 210 with a fault, 0 not done in 20 ms\n  VMID  VMID-changed  queue-idle  submissions  faulted\n     8            no         yes          700      200\n#1 +12.000001 s at submit: status 0x00000d33 = CPG (cid 6) read VMID 0\n#2 +40.000002 s at wait: status 0x00000d33 = CPG (cid 6) read VMID 0\n';;
   debug.phxvm_fault_dump) printf 'F1DP-fake';;
@@ -61,6 +67,7 @@ printf '#!/bin/bash\necho "osascript $*" >> %s/actions.log\n[ -n "${FAKE_OSA_FAI
 printf '#!/bin/bash\necho "afplay $*" >> %s/actions.log\n' "$B" > afplay
 printf '#!/bin/bash\necho "screencapture $*" >> %s/actions.log\nfor f; do :; done; echo jpg > "$f"\n' "$B" > screencapture
 printf '#!/bin/bash\necho "sips $*" >> %s/actions.log\n' "$B" > sips
+printf '#!/bin/bash\necho "log $*" >> %s/actions.log\necho "2026-11-10 20:00:00.000 Df WindowServer[156:a1] [com.apple.SkyLight:default] a line"\n' "$B" > log
 printf '#!/bin/bash\necho "      Resolution: 3072 x 1920"\n' > system_profiler
 printf '#!/bin/bash\necho 15.8.1\n' > sw_vers
 printf '#!/bin/bash\ncase "$*" in *WindowServer*|*Dock*) echo %s; exit 0;; *Terminal*) exit 0;; esac; exit 1\n' "$WSPID" > pgrep
@@ -68,7 +75,7 @@ printf '#!/bin/bash\n[ -n "${FAKE_FAST:-}" ] && exec %s "$(awk -v s="$1" '"'"'BE
 chmod +x ./*
 B32=${WS_BENCH_BASH:-$HOME/opt/nullarc-cross/bash-3.2/bin/bash}
 if [ -x "$B32" ]; then ln -sf "$B32" bash; echo "## under $("$B32" --version | head -1)"; else echo "## NOT under the Mac's bash 3.2: no $B32"; fi
-printf '#!/bin/bash\necho "fpsanim": %s moves" "$1"; sleep "$1"\n' > "$B/home/gpu/metal/fpsanim"; chmod +x "$B/home/gpu/metal/fpsanim"
+printf '#!/bin/bash\n[ -n "${FAKE_OLD_ANIM:-}" ] && { echo "fpsanim: 1200 moves in $1 s (120.0/s); AppKit says the screen runs at 120 fps"; sleep "$1"; exit 0; }\nlink=""; [ "${2:-}" = vsync ] && [ -z "${FAKE_R92_ANIM:-}" ] && link=" +${3:-0}.0 ms; link: callback 0.40 ms after its vsync, 7.93 ms before its target, period 8.333 ms"\necho "fpsanim: 1200 moves in $1 s (120.0/s) by ${2:-timer}$link, 0 late, longest gap 8.4 ms; AppKit says the screen runs at 120 fps"; sleep "$1"\n' > "$B/home/gpu/metal/fpsanim"; chmod +x "$B/home/gpu/metal/fpsanim"
 cp "$R/tools/phxctl/ws_perf.sh" "$B/stick/nullarc/gpu/"
 # uiauto's stand-in: events allowed unless FAKE_UI_DENY, the pointer at 640,400, clicks and keys logged
 printf '#!/bin/bash\ncase "$1" in check) [ -n "${FAKE_UI_DENY:-}" ] && { echo "uiauto: NOT allowed"; exit 1; }; echo "uiauto: events allowed";;\n  pos) echo "640 400";; *) echo "uiauto $*" >> %s/actions.log; [ "$*" = "key 46 cmd" ] && touch %s/minimized;; esac\n' "$B" "$B" > "$B/stick/nullarc/gpu/uiauto"
@@ -117,9 +124,37 @@ ab_checks() {
     : > "$B/actions.log"; : > "$B/all-tags.log"
     FAKE_FAST=1 WS_STATS_REQ=$SREQ WS_PLUGIN_LOG=$PL HOME=$B/home PATH=$B/fake:$PATH setsid bash "$B/stick/nullarc/gpu/ws_perf.sh" ab masks < /dev/null > "$B/outab7.txt" 2>&1
     check "ab masks: the same passes; the marks left alone; off passes ask for every binding, on passes do not; the switch off at the end" "[ \$(grep -c '^-- ' $B/outab7.txt) = 38 ] && ! grep -q 'phx_surfmark=' $B/actions.log && [ \$(grep -c '^== descriptor masks off' $B/outab7.txt) = 5 ] && [ \$(grep -c '^== descriptor masks ON' $B/outab7.txt) = 4 ] && grep -q 's-off1-drag all' $B/all-tags.log && ! grep -q 'on1-' $B/all-tags.log && ! grep -q all $SREQ && grep -q 'comparing: masks' $B/outab7.txt"
+    : > "$B/actions.log"
+    FAKE_FAST=1 WS_STATS_REQ=$SREQ WS_PLUGIN_LOG=$PL HOME=$B/home PATH=$B/fake:$PATH setsid bash "$B/stick/nullarc/gpu/ws_perf.sh" pacing < /dev/null > "$B/outab8.txt" 2>&1
+    L8=$(sed -n 's/^logs: //p' "$B/outab8.txt" | tail -1)
+    check "pacing: 4 timer and 8 vsync runs and half a minute of each, the scene set before each, no toggles, Finder windows back; profiles of at most 4 dips, saved" "[ \$(grep -c '^-- pace-t[0-9]* (8 s' $B/outab8.txt) = 4 ] && [ \$(grep -c '^-- pace-v[0-9]* (8 s' $B/outab8.txt) = 8 ] && grep -q '^-- pace-long-v (30 s' $B/outab8.txt && grep -q '^-- pace-long-t (30 s' $B/outab8.txt && [ \$(grep -c 'set bounds of w to {200, 150, 1300, 900}' $B/actions.log) = 15 ] && ! grep -q 'phx_surfmark=' $B/actions.log && [ \$(grep -c 'profiling a dip' $B/outab8.txt) = 4 ] && [ \$(ls $L8/sample-ws-dip-*.log | wc -l) = 4 ] && grep -q 'frames held for their tick [0-9]* (late [0-9]*), ticks late by' $B/outab8.txt && grep -q '^== done' $B/outab8.txt"
+    check "pacing: each pass says how fpsanim was paced, the ticks second by second, PhxBringup 53's parts of a copied frame and the panel's scan" "[ \$(grep -c '^   fpsanim: .* by vsync' $B/outab8.txt) = 9 ] && [ \$(grep -c '^   fpsanim: .* by timer' $B/outab8.txt) = 5 ] && ! grep -q 'has no vsync mode' $B/outab8.txt && [ \$(grep -c '^   VBL ticks second by second: [0-9]' $B/outab8.txt) = 14 ] && grep -q '^   copied frame, ms: before the lock 0.02, previous flip 1.90 ([0-9]* of [0-9]* frames waited), source 0.02, SDMA 0.60, check 0.02' $B/outab8.txt && grep -q '^   panel scan (lines 1982 blank 1922..2), frames by sixteenth' $B/outab8.txt && grep -qE '^      flip_landed   0 [1-9][0-9]* 0 0 0 0 0 0 0 0 0 0 0 0 0 0\$' $B/outab8.txt && grep -qE '^      called +[1-9][0-9]* 0 .* 0 0\$' $B/outab8.txt"
+    : > "$B/actions.log"
+    FAKE_FAST=1 FAKE_NO53=1 FAKE_OLD_ANIM=1 WS_STATS_REQ=$SREQ WS_PLUGIN_LOG=$PL HOME=$B/home PATH=$B/fake:$PATH setsid bash "$B/stick/nullarc/gpu/ws_perf.sh" pacing < /dev/null > "$B/outab9.txt" 2>&1
+    check "pacing with PhxBringup 52 and an fpsanim without modes: says the vsync passes are timer passes, no copy parts, runs to the end" "grep -q 'has no vsync mode' $B/outab9.txt && ! grep -q 'copied frame, ms' $B/outab9.txt && ! grep -q 'panel scan' $B/outab9.txt && [ \$(grep -c '^-- pace-' $B/outab9.txt) = 14 ] && grep -q '^== done' $B/outab9.txt"
+    : > "$B/actions.log"
+    FAKE_FAST=1 WS_STATS_REQ=$SREQ WS_PLUGIN_LOG=$PL HOME=$B/home PATH=$B/fake:$PATH setsid bash "$B/stick/nullarc/gpu/ws_perf.sh" pacing complete < /dev/null > "$B/outab10.txt" 2>&1
+    cp "$B/actions.log" "$B/actions10.log"
+    check "pacing complete: the completion switch 1/0/1/0, then as the boot had it (and once more on the way out); 4 scenarios under each; no profiles; the window dragged and put back" "[ \"\$(sed -n 's/^sysctl -w debug.nvaccel_iop_vsync=//p' $B/actions10.log | tr -d '\n')\" = 101011 ] && [ \$(grep -c '^-- k[01]-[12]-\(vsync\|timer\|missioncontrol\|drag\) (8 s' $B/outab10.txt) = 16 ] && [ \$(grep -c '^   fpsanim: .* by vsync' $B/outab10.txt) = 4 ] && ! grep -q 'profiling a dip' $B/outab10.txt && ! grep -q 'phx_surfmark=' $B/actions10.log && [ \$(grep -c 'uiauto drag' $B/actions10.log) = 4 ] && ! grep -q 'the drag left' $B/outab10.txt && grep -q '^== done' $B/outab10.txt && grep -q '^logs: ' $B/outab10.txt"
+    : > "$B/actions.log"
+    FAKE_FAST=1 FAKE_OLD_ANIM=1 WS_STATS_REQ=$SREQ WS_PLUGIN_LOG=$PL HOME=$B/home PATH=$B/fake:$PATH setsid bash "$B/stick/nullarc/gpu/ws_perf.sh" pacing complete < /dev/null > "$B/outab11.txt" 2>&1
+    check "pacing complete with an fpsanim without modes: stops before touching the switch, logs saved" "grep -q 'STOP: this fpsanim has no vsync mode' $B/outab11.txt && ! grep -q 'nvaccel_iop_vsync=' $B/actions.log && grep -q '^logs: ' $B/outab11.txt"
+    : > "$B/actions.log"
+    FAKE_FAST=1 WS_STATS_REQ=$SREQ WS_PLUGIN_LOG=$PL HOME=$B/home PATH=$B/fake:$PATH setsid bash "$B/stick/nullarc/gpu/ws_perf.sh" pacing sweep < /dev/null > "$B/outab12.txt" 2>&1
+    cp "$B/actions.log" "$B/actions12.log"
+    check "pacing sweep: none, each handler 2/4/6 ms late, none; the handler switched off before its delay changes; 2 scenarios under each; off at the end and on the way out" "[ \"\$(sed -n 's/^sysctl -w debug.phxfb_vbl_delay_//p' $B/actions12.log | tr '\n' ' ')\" = 'who=0 us=0 who=0 who=0 us=2000 who=1 who=0 us=2000 who=2 who=0 us=4000 who=1 who=0 us=4000 who=2 who=0 us=6000 who=1 who=0 us=6000 who=2 who=0 us=0 who=0 who=0 us=0 who=0 who=0 us=0 ' ] && [ \$(grep -c '^-- d[012]-[0-9]*-\(vsync\|missioncontrol\) (8 s' $B/outab12.txt) = 16 ] && [ \$(grep -c '^   fpsanim: .* by vsync' $B/outab12.txt) = 8 ] && ! grep -q 'profiling a dip' $B/outab12.txt && ! grep -q 'nvaccel_iop_vsync=' $B/actions12.log && grep -q '^== done' $B/outab12.txt && grep -q '^logs: ' $B/outab12.txt"
+    : > "$B/actions.log"
+    FAKE_FAST=1 FAKE_NO94=1 WS_STATS_REQ=$SREQ WS_PLUGIN_LOG=$PL HOME=$B/home PATH=$B/fake:$PATH setsid bash "$B/stick/nullarc/gpu/ws_perf.sh" pacing sweep < /dev/null > "$B/outab13.txt" 2>&1
+    check "pacing sweep with an earlier PhxAccel: stops and says what to do, nothing set" "grep -q 'STOP: this PhxAccel has no debug.phxfb_vbl_delay_who' $B/outab13.txt && ! grep -q 'phxfb_vbl_delay' $B/actions.log && grep -q '^logs: ' $B/outab13.txt"
+    : > "$B/actions.log"
+    FAKE_FAST=1 WS_STATS_REQ=$SREQ WS_PLUGIN_LOG=$PL HOME=$B/home PATH=$B/fake:$PATH setsid bash "$B/stick/nullarc/gpu/ws_perf.sh" pacing phase < /dev/null > "$B/outab14.txt" 2>&1
+    cp "$B/actions.log" "$B/actions14.log"; L14=$(sed -n 's/^logs: //p' "$B/outab14.txt" | tail -1)
+    check "pacing phase: a pass for each delay 0..7 ms with fpsanim's link line, a drag, WindowServer's log after the first pass and the drag, saved; no switch touched" "[ \$(grep -c '^-- ph[0-7] (6 s' $B/outab14.txt) = 8 ] && grep -q '^   fpsanim: .* by vsync +5.0 ms; link: callback 0.40 ms after its vsync' $B/outab14.txt && grep -q '^-- ph-drag (8 s' $B/outab14.txt && [ \$(grep -c \"WindowServer's log over those\" $B/outab14.txt) = 2 ] && grep -q 'SkyLight' $L14/ws-log-vsync.log && grep -q 'SkyLight' $L14/ws-log-drag.log && [ \$(grep -c 'log show --last' $B/actions14.log) = 2 ] && ! grep -q 'sysctl -w debug.phxfb\|sysctl -w debug.nvaccel\|sysctl -w debug.phx_surfmark' $B/actions14.log && grep -q '^== done' $B/outab14.txt"
+    FAKE_FAST=1 FAKE_R92_ANIM=1 WS_STATS_REQ=$SREQ WS_PLUGIN_LOG=$PL HOME=$B/home PATH=$B/fake:$PATH setsid bash "$B/stick/nullarc/gpu/ws_perf.sh" pacing phase < /dev/null > "$B/outab15.txt" 2>&1
+    check "pacing phase with round 92's fpsanim: stops and says so" "grep -q 'STOP: this fpsanim takes no delay' $B/outab15.txt && ! grep -q '^-- ph' $B/outab15.txt"
     FAKE_FAST=1 FAKE_NOTHING_TO_HIDE=1 WS_STATS_REQ=$SREQ WS_PLUGIN_LOG=$PL HOME=$B/home PATH=$B/fake:$PATH setsid bash "$B/stick/nullarc/gpu/ws_perf.sh" quick < /dev/null > "$B/outab6.txt" 2>&1
     check "nothing to hide: said so, runs to the end, logs saved" "grep -q '^== fixed scene: hid nothing' $B/outab6.txt && grep -q '^== done' $B/outab6.txt && grep -q '^logs: ' $B/outab6.txt"
-    check "a drag that moved nothing says so" "grep -A8 '^-- drag' $B/outab3.txt | grep -q 'the drag left the window at {1400, 650, 2500, 1400}'"
+    check "a drag that moved nothing says so" "grep -A16 '^-- drag' $B/outab3.txt | grep -q 'the drag left the window at {1400, 650, 2500, 1400}'"
     : > "$B/actions.log"
     FAKE_FAST=1 FAKE_SCENE_LOST=1 WS_STATS_REQ=$SREQ WS_PLUGIN_LOG=$PL HOME=$B/home PATH=$B/fake:$PATH setsid bash "$B/stick/nullarc/gpu/ws_perf.sh" quick < /dev/null > "$B/outab4.txt" 2>&1
     check "a scene that lost a window says so, and the drag is skipped with its reason" "grep -q '!! the scene lost Finder window 103' $B/outab4.txt && grep -q '^-- drag skipped: Finder did not say' $B/outab4.txt"
@@ -177,7 +212,7 @@ check "F1c: a hunt that cannot start leaves its reason in the file" "grep -q 'hu
 check "PhxBringup before 51: no exact mode, no hunt, the rest as before" "! grep -q '^-- f1-exact' $B/out9.txt && ! grep -q 'F1c hunt' $B/out9.txt && grep -q '^-- minimize' $B/out9.txt"
 : > "$B/actions.log"
 FAKE_OSA_FAIL=1 WS_PLUGIN_LOG=$PL HOME=$B/home PATH=$B/fake:$PATH bash "$B/stick/nullarc/gpu/ws_perf.sh" auto < /dev/null > "$B/out8.txt" 2>&1
-check "Finder not allowed: the minimize scenario says its command failed, and why; no Cmd-M sent (it would hit Terminal)" "grep -A6 '^-- minimize' $B/out8.txt | grep -q \"!! the scenario's command failed: execution error: Not authorized\" && ! grep -q 'uiauto key 46' $B/actions.log"
+check "Finder not allowed: the minimize scenario says its command failed, and why; no Cmd-M sent (it would hit Terminal)" "grep -A16 '^-- minimize' $B/out8.txt | grep -q \"!! the scenario's command failed: execution error: Not authorized\" && ! grep -q 'uiauto key 46' $B/actions.log"
 echo "## calibrate: Enter typed while Terminal has the keyboard, then Launchpad, a 6 s countdown, the place saved, closed"
 : > "$B/actions.log"; rm -rf "$B/home3"
 ( sleep 4; printf '\n' ) | WS_PLUGIN_LOG=$PL HOME=$B/home3 PATH=$B/fake:$PATH timeout 60 script -q -c "bash $B/stick/nullarc/gpu/ws_perf.sh calibrate" /dev/null > "$B/out7.txt" 2>&1

@@ -35,7 +35,10 @@ enum {
     PHXN_SEL_GEMVA     = 5,
     PHXN_SEL_CTX       = 6,
     PHXN_SEL_SUBMIT    = 7,
-    PHXN_SEL_WAITSEQ   = 8,
+    PHXN_SEL_WAITSEQ   = 8,        /* in [0] target seq [1] timeout ns [2] incarnation token
+                                    * (0 = legacy behavior; else it must equal the QUERYINFO reserved[3] epoch
+                                    *  observed at submit time, and the seq must still be in a live queue's
+                                    *  history with its fence past it) -> out [0] busy [1] retired [2] emitted */
     PHXN_SEL_BOIMPORTHOST = 21,    /* ABI 1.9: in [0] host VA [1] size [2] flags 0 [3] GPU VA 0 -> out [0] handle [1] size [2] 0 [3] bits */
     PHXN_SEL_SURFMARK  = 22,       /* build 52: in [0] IOSurface ID (0 = probe) [1] 1 pending / 0 ready -> out [0] PhxAccel's answer
                                     * (0 taken; 0x80000002 off, also while debug.phx_surfmark is 0: surfmark_gate.h). WindowServer's
@@ -207,7 +210,7 @@ struct phxn_info {
     uint64_t va_low_first, va_low_last;
     uint64_t va_high_first, va_high_last;
     uint32_t max_bos, fence_slots;
-    uint32_t reserved[8];
+    uint32_t reserved[8];   /* [0] VCN firmware version, [2] ABI minor, [3] queue incarnation epoch (WAITSEQ in[2]) */
 };
 
 static_assert(sizeof(struct phxn_gem_create_in) == 32, "gem_create_in is 32 B");
